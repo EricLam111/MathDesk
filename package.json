@@ -1,0 +1,30 @@
+{
+  "name": "mathdesk",
+  "description": "Offline higher-mathematics knowledge, interactive labs, question bank, and mistake notebook.",
+  "private": true,
+  "version": "1.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "verify:math": "node scripts/verify-math.mjs",
+    "verify:release": "python scripts/verify-release.py",
+    "verify:questions": "python scripts/verify-questions.py"
+  },
+  "dependencies": {
+    "katex": "^0.19.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.7",
+    "@types/react": "^19.1.10",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.0",
+    "typescript": "~5.9.2",
+    "vite": "^7.1.2",
+    "vite-plugin-singlefile": "^2.3.0"
+  }
+}

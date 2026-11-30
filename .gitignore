@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Locally generated release package
+交付/
+
+# Test artifacts
+.playwright/
+test-results/
+playwright-report/
+coverage/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.local
+
+# Operating system and logs
+.DS_Store
+Thumbs.db
+*.log
