@@ -1,6 +1,15 @@
 import type { NotebookEntry } from '../types';
 
 const STORAGE_KEY = 'mathdesk.notebook.v1';
+const RECOVERY_KEY = `${STORAGE_KEY}.recovery`;
+
+function keepRecoveryCopy(raw: string) {
+  try {
+    localStorage.setItem(RECOVERY_KEY, raw);
+  } catch {
+    // Keep loading valid entries even if the recovery copy cannot be written.
+  }
+}
 
 function examples(): NotebookEntry[] {
   const now = new Date().toISOString();
@@ -43,13 +52,21 @@ function isEntry(value: unknown): value is NotebookEntry {
 }
 
 export function loadEntries() {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) return examples();
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.every(isEntry)) return examples();
-    return parsed;
+    if (!Array.isArray(parsed)) {
+      keepRecoveryCopy(raw);
+      return examples();
+    }
+    const valid = parsed.filter(isEntry);
+    if (valid.length !== parsed.length) keepRecoveryCopy(raw);
+    if (parsed.length > 0 && valid.length === 0) return examples();
+    return valid;
   } catch {
+    if (raw !== null) keepRecoveryCopy(raw);
     return examples();
   }
 }

@@ -114,10 +114,14 @@ with sync_playwright() as p:
     expect(page.locator('.notice-warning')).to_contain_text('答案不一致')
     expect(page.locator('.question-status button.is-active')).to_contain_text('待复习')
     ok(page.locator('.answer-review').count() == 1, '错误答案判错并展示参考答案与解析')
+    reset = page.get_by_role('button', name='再做一次', exact=True)
+    reset.click()
+    expect(page.get_by_label('我的答案')).to_be_enabled()
+    expect(page.get_by_label('我的答案')).to_have_value('')
+    expect(page.locator('.notice-success, .notice-warning')).to_have_count(0)
+    ok(True, '核对答案后可原地重做，无需切换题目')
 
-    select_question('路径与重极限')
-    select_question('和差中的等价无穷小')
-    page.get_by_label('我的答案').fill('\\frac{1}{2}')
+    page.get_by_label('我的答案').fill(chr(92) + 'frac{1}{2}')
     page.get_by_role('button', name='核对答案', exact=True).click()
     expect(page.locator('.notice-success')).to_contain_text('回答正确')
     ok(True, 'LaTeX 分数写法可自动识别')
@@ -171,6 +175,16 @@ with sync_playwright() as p:
     expect(page.locator('.question-list .entry-list-item')).to_have_count(6)
     ok(True, '测试题可删除，内置题库未被改写')
 
+    select_question('和差中的等价无穷小')
+    page.get_by_role('button', name='编辑题目', exact=True).click()
+    page.get_by_role('button', name='选择题', exact=True).click()
+    page.get_by_role('button', name='简答题', exact=True).click()
+    expect(page.get_by_label('简答判定方式', exact=True)).to_have_value('exact')
+    expect(page.locator('label').filter(has_text='其他可接受写法').locator('textarea')).to_have_value(re.compile('0.5'))
+    page.get_by_role('button', name='取消', exact=True).click()
+    ok(True, '切换题型后返回简答题仍保留自动核对配置')
+
+
     # Export, bad import and merge import.
     with page.expect_download() as event:
         page.get_by_role('button', name='导出', exact=True).click()
@@ -222,6 +236,52 @@ with sync_playwright() as p:
     ok(True, '刷新后题库与练习状态仍保留')
     no_overflow('桌面题库无横向溢出')
 
+    # A malformed record must not wipe valid notebook data; raw copy is preserved.
+    note_count = page.evaluate("JSON.parse(localStorage.getItem('mathdesk.notebook.v1')).length")
+    page.evaluate("""() => {
+        const entries = JSON.parse(localStorage.getItem('mathdesk.notebook.v1'));
+        entries.push({ ...entries[0], id: 'broken-note', status: 'broken' });
+        localStorage.setItem('mathdesk.notebook.v1', JSON.stringify(entries));
+        localStorage.removeItem('mathdesk.notebook.v1.recovery');
+    }""")
+    page.reload(wait_until='load')
+    nav('纠错本')
+    expect(page.locator('.entry-list-item')).to_have_count(note_count)
+    assert 'broken-note' in page.evaluate("localStorage.getItem('mathdesk.notebook.v1.recovery')")
+    ok(True, '纠错本脏记录不会清空有效数据，并保留原始恢复副本')
+
+    # A malformed question must be skipped while valid questions remain usable.
+    page.locator('.side-nav').get_by_role('button', name=re.compile('练习题库')).click()
+    page.evaluate("""() => {
+        const entries = JSON.parse(localStorage.getItem('mathdesk.questions.v1'));
+        entries.push({ ...entries[0], id: 'broken-question', difficulty: '困难' });
+        localStorage.setItem('mathdesk.questions.v1', JSON.stringify(entries));
+        localStorage.removeItem('mathdesk.questions.v1.recovery');
+    }""")
+    page.reload(wait_until='load')
+    nav('练习题库')
+    expect(page.locator('.question-list .entry-list-item')).to_have_count(6)
+    assert 'broken-question' in page.evaluate("localStorage.getItem('mathdesk.questions.v1.recovery')")
+
+    ok(True, '题库脏记录不会清空有效数据，并保留原始恢复副本')
+
+    # Status filters may hide the answered item, but feedback and detail stay visible.
+    select_question('和差中的等价无穷小')
+    page.locator('.question-status').get_by_role('button', name='待复习', exact=True).click()
+    page.get_by_label('练习状态筛选').select_option('review')
+    page.get_by_label('我的答案').fill('0.5')
+    page.get_by_role('button', name='核对答案', exact=True).click()
+    expect(page.locator('.notice-success')).to_contain_text('回答正确')
+    expect(page.locator('.entry-detail h2')).to_have_text('和差中的等价无穷小')
+    ok(True, '答题改变状态后仍保留结果反馈，不因筛选立即消失')
+    page.get_by_label('练习状态筛选').select_option('all')
+    page.get_by_role('button', name='再做一次', exact=True).click()
+    nav('知识导航')
+    nav('练习题库')
+    expect(page.locator('.entry-detail h2')).to_have_text('和差中的等价无穷小')
+    ok(True, '切换页面后返回题库仍打开最后浏览的题目')
+
+
     # Fresh mobile context: touch-based choice answering and editor layout.
     mobile = browser.new_context(viewport={'width': 390, 'height': 844}, offline=True, has_touch=True, is_mobile=True)
     mpage = mobile.new_page()
@@ -241,6 +301,17 @@ with sync_playwright() as p:
     ok(True, '移动端题目编辑弹窗无横向溢出')
     if shots:
         mpage.screenshot(path=str(shots / 'questions-mobile.png'))
+    # Touch taps must not arm the desktop hover drawer.
+    mpage.get_by_role('button', name='关闭题目编辑', exact=True).click()
+    mpage.locator('.mobile-menu').click()
+    mpage.locator('.side-nav').get_by_role('button', name=re.compile('知识导航')).click()
+    touch_card = mpage.locator('.knowledge-article').first
+    touch_card.tap()
+    expect(touch_card.locator('.dwell-ring')).to_have_count(0)
+    mpage.wait_for_timeout(2700)
+    expect(touch_card.locator('.detail-drawer.is-open')).to_have_count(0)
+    ok(True, '触屏点击卡片不会误触桌面悬停抽屉')
+
 
     assert not errors, errors
     assert not requests, requests

@@ -12,6 +12,7 @@ interface QuestionBankProps {
   initialQuestionId: string | null;
   onAddNote: (request: NoteRequest) => void;
   onOpenNote: (noteId: string) => void;
+  onQuestionSelect: (questionId: string) => void;
 }
 
 type StatusFilter = 'all' | QuestionStatus;
@@ -26,7 +27,7 @@ const newDraft = (): QuestionDraft => ({
   difficulty: '基础', source: '', status: 'unseen', answerCheck: 'manual', acceptedAnswers: [],
 });
 
-export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: QuestionBankProps) {
+export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuestionSelect }: QuestionBankProps) {
   const [questions, setQuestions] = useState<QuestionEntry[]>(loadQuestions);
   const [selectedId, setSelectedId] = useState<string | null>(initialQuestionId);
   const [query, setQuery] = useState('');
@@ -48,7 +49,7 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: Quest
 
   useEffect(() => { setStorageOk(saveQuestions(questions)); }, [questions]);
   useEffect(() => {
-    if (!initialQuestionId) return;
+    if (!initialQuestionId || initialQuestionId === selectedId) return;
     setSelectedId(initialQuestionId);
     setQuery('');
     setChapterFilter('all');
@@ -70,16 +71,21 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: Quest
       return !normalized || [entry.title, entry.stem, entry.topic, entry.explanation].join(' ').toLowerCase().includes(normalized);
     }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }, [questions, query, chapterFilter, difficultyFilter, statusFilter]);
-  const selected = filtered.find((entry) => entry.id === selectedId) ?? filtered[0] ?? null;
+  const selectedInFilter = filtered.find((entry) => entry.id === selectedId) ?? filtered[0] ?? null;
+  const activeQuestion = questions.find((entry) => entry.id === selectedId) ?? null;
+  const selected = answerOpen && activeQuestion ? activeQuestion : selectedInFilter;
   const linkedNotes = selected ? notes.filter((note) => note.questionId === selected.id) : [];
   const exactShort = selected?.type === 'short' && selected.answerCheck === 'exact';
-
   useEffect(() => {
     setChoice('');
     setResponse('');
     setHintOpen(false);
     setAnswerOpen(false);
     setResult(null);
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (selected && selectedId) onQuestionSelect(selected.id);
   }, [selected?.id]);
 
   const markStatus = (status: QuestionStatus) => {
@@ -106,6 +112,13 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: Quest
     setResult(correct ? 'correct' : 'incorrect');
     markStatus(correct ? 'mastered' : 'review');
     setAnswerOpen(true);
+  };
+  const resetAttempt = () => {
+    setChoice('');
+    setResponse('');
+    setHintOpen(false);
+    setAnswerOpen(false);
+    setResult(null);
   };
   const makeNote = () => {
     if (!selected) return;
@@ -141,8 +154,8 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: Quest
       type,
       options: type === 'choice' ? (current.options.length >= 2 ? current.options : ['', '']) : [],
       answer: type === 'choice' ? 'A' : '',
-      answerCheck: type === 'short' ? (current.answerCheck ?? 'manual') : undefined,
-      acceptedAnswers: type === 'short' ? (current.acceptedAnswers ?? []) : [],
+      answerCheck: type === 'short' ? (current.answerCheck ?? 'manual') : current.answerCheck,
+      acceptedAnswers: current.acceptedAnswers ?? [],
     }));
   };
   const addOption = () => {
@@ -294,6 +307,7 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote }: Quest
                 {selected.type === 'choice' ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkAnswer}>核对答案</button> : exactShort ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkShortAnswer}>核对答案</button> : <button type="button" className="button button-primary" disabled={answerOpen} onClick={revealAnswer}>对照答案</button>}
                 <button type="button" className="button button-outline" onClick={() => setHintOpen((open) => !open)} aria-expanded={hintOpen}><Lightbulb size={16} />{hintOpen ? '收起提示' : '查看提示'}</button>
                 {!answerOpen && <button type="button" className="button button-outline" onClick={() => { setAnswerOpen(true); }}>直接看解析</button>}
+                {answerOpen && <button type="button" className="button button-outline" onClick={resetAttempt}>再做一次</button>}
               </div>
               {hintOpen && <Notice>提示：{selected.hint || '先回到题目给出的定义与条件，再决定使用哪种方法。'}</Notice>}
               {result && <Notice tone={result === 'correct' ? 'success' : 'warning'}>{result === 'correct' ? '回答正确，系统已自动标记为“已掌握”。' : exactShort ? '答案不一致，已标记为“待复习”。请对照下方参考答案检查化简或符号细节。' : '这个选项不正确，已标记为“待复习”。请结合下方解析找出卡点。'}</Notice>}

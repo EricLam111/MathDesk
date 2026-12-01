@@ -86,7 +86,7 @@ export default function App() {
           <div className="workspace" id="main-content" tabIndex={-1}>
             {view === 'knowledge' && <Knowledge onAddNote={addNote} onOpenLab={openLab} />}
             {view === 'lab' && <Lab activeLab={activeLab} onLabChange={setActiveLab} onAddNote={addNote} />}
-            {view === 'questions' && <QuestionBank initialQuestionId={selectedQuestionId} onAddNote={addNote} onOpenNote={openNote} />}
+            {view === 'questions' && <QuestionBank initialQuestionId={selectedQuestionId} onAddNote={addNote} onOpenNote={openNote} onQuestionSelect={setSelectedQuestionId} />}
             {view === 'notebook' && <Notebook initialEntryId={selectedNoteId} onOpenQuestion={openQuestion} noteRequest={noteRequest} onRequestHandled={() => setNoteRequest(null)} />}
           </div>
         </main>

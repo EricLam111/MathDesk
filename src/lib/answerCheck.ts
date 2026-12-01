@@ -6,10 +6,15 @@ function baseNormalize(value: string) {
     .replace(/\\quad|\\qquad/g, '')
     .replace(/[−–—]/g, '-')
     .replace(/[×·]/g, '*')
+    .replace(/\\cdot/g, '*')
     .replace(/÷/g, '/')
     .replace(/[（]/g, '(').replace(/[）]/g, ')')
     .replace(/[［]/g, '[').replace(/[］]/g, ']')
     .replace(/，/g, ',')
+    .replace(/π/g, '\\pi')
+    .replace(/≤/g, '\\le')
+    .replace(/≥/g, '\\ge')
+    .replace(/√/g, '\\sqrt')
     .replace(/[。；;]\s*$/, '')
     .replace(/^(?:答案|answer)\s*[=:：]\s*/i, '')
     .trim()
@@ -26,18 +31,32 @@ function expandFractions(value: string) {
   return next.replace(/\\[dt]?frac\s*(\d)\s*(\d)/g, '$1/$2');
 }
 
-function compact(value: string) {
-  let next = expandFractions(baseNormalize(value)).replace(/\s+/g, '').replace(/^=+/, '');
+function normalizeLatexGroups(value: string) {
+  let next = value;
   let previous = '';
   while (next !== previous) {
     previous = next;
-    next = next.replace(/^\(([^()]+)\)$/, '$1');
+    next = next
+      .replace(/([\^_])\{([^{}]*)\}/g, '$1$2')
+      .replace(/(\\[A-Za-z]+)\{([^{}]*)\}/g, '$1$2');
   }
-  return next.replace(/\(([-+]?(?:\d+\.?\d*|\.\d+))\)/g, '$1');
+  return next;
+}
+
+function compact(value: string) {
+  return normalizeLatexGroups(expandFractions(baseNormalize(value)))
+    .replace(/\s+/g, '')
+    .replace(/^=+/, '');
 }
 
 function numericValue(value: string) {
-  const compacted = compact(value);
+  let compacted = compact(value);
+  let previous = '';
+  while (compacted !== previous) {
+    previous = compacted;
+    compacted = compacted.replace(/^\(([^()]+)\)$/, '$1');
+  }
+  compacted = compacted.replace(/\(([-+]?(?:\d+\.?\d*|\.\d+))\)/g, '$1');
   const fraction = compacted.match(/^([-+]?(?:\d+\.?\d*|\.\d+))\/([-+]?(?:\d+\.?\d*|\.\d+))$/);
   if (fraction) {
     const denominator = Number(fraction[2]);

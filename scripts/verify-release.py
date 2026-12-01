@@ -52,6 +52,11 @@ with sync_playwright() as p:
         expect(page.locator('.knowledge-article')).to_have_count(6)
         formulas(6)
         no_overflow()
+    page.locator('.chapter-index button').nth(3).focus()
+    expect(page.locator('.chapter-topics.is-open')).to_have_count(1)
+    page.locator('.detail-toggle').first.focus()
+    expect(page.locator('.chapter-topics.is-open')).to_have_count(0)
+
     # 悬停展开：章节小节清单与卡片细节抽屉
     page.locator('.chapter-index button').nth(2).hover()
     expect(page.locator('.chapter-topics.is-open')).to_have_count(1)
@@ -115,6 +120,7 @@ with sync_playwright() as p:
     page.get_by_label('搜索概念、定理或易错点').fill('可微')
     page.get_by_role('button', name=re.compile('偏导存在却不可微的路径反例')).click()
     expect(page.locator('#card-multivariable-path')).to_be_focused()
+    page.wait_for_timeout(600)
     page.locator('#card-multivariable-path').hover()
     expect(page.locator('#card-multivariable-path .detail-drawer.is-open')).to_have_count(1)
     page.locator('#card-multivariable-path').get_by_role('button', name='去实验台').click()

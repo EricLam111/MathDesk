@@ -7,6 +7,8 @@ import {
   taylorApprox, fourierPartial,
 } from '../src/lib/experiments.ts';
 import { polarFieldValue } from '../src/lib/math.ts';
+import { isAnswerCorrect } from '../src/lib/answerCheck.ts';
+import katex from 'katex';
 
 let checks = 0;
 const close = (actual, expected, tolerance = 1e-10, message = '') => {
@@ -31,8 +33,10 @@ for (const chapter of chapters) {
     assert.ok(card.deepDive.length >= 2 && card.deepDive.every((b) => b.heading && b.items.length >= 2), `${card.id} 深入要点不足`);
     assert.ok(card.example.prompt && card.example.steps.length >= 2 && card.example.conclusion, `${card.id} 例题不完整`);
     assert.ok(card.examTips.length >= 2, `${card.id} 考点提醒不足`);
+    assert.ok(card.intuition && card.intuition.length >= 10, `${card.id} 缺一句话理解`);
+    assert.ok(card.selfCheck && card.selfCheck.question && card.selfCheck.answer, `${card.id} 缺自测问答`);
     assert.ok(!/[^\\]exists/.test(card.statement), `${card.id} 行内公式丢失反斜杠`);
-    checks += 7;
+    checks += 9;
   }
 }
 
@@ -119,5 +123,44 @@ close(extra.vectorProjection(2, 120), -1, 1e-12, '反向投影');
 close(extra.sectorArea(2, Math.PI), 2*Math.PI, 1e-12, '半圆面积');
 close(extra.circulation(2, -1, false), -8*Math.PI, 1e-12, '顺时针环量');
 close(extra.circulation(2, 1, false), 8*Math.PI, 1e-12, '逆时针环量');
+
+equal(isAnswerCorrect('0.5', '$\\frac12$'), true, '小数与 LaTeX 分数等价');
+equal(isAnswerCorrect('1/2', '\\frac{1}{2}'), true, '普通分数与 LaTeX 分数等价');
+equal(isAnswerCorrect('-1,1', '(-1,1)'), false, '开区间括号不能被抹掉');
+equal(isAnswerCorrect('(-1,1)', '(-1,1)'), true, '相同区间判对');
+equal(isAnswerCorrect('sin2', 'sin(2)'), false, '函数括号不能直接抹掉');
+equal(isAnswerCorrect('x^2', 'x^{2}'), true, '简单花括号差异可归一');
+equal(isAnswerCorrect('1,2', '{1,2}'), false, '集合花括号不能被当成普通文本抹掉');
+equal(isAnswerCorrect('√2', '\\sqrt{2}'), true, '根号与 LaTeX 命令等价');
+equal(isAnswerCorrect('π', '\\pi'), true, 'π 与 LaTeX 命令等价');
+equal(isAnswerCorrect('≤', '\\le'), true, '不等式符号与 LaTeX 命令等价');
+
+// 全量 KaTeX 渲染：主公式与所有行内公式都必须能无错渲染。
+const renderTex = (tex, displayMode, where) => {
+  try {
+    katex.renderToString(tex, { throwOnError: true, displayMode, strict: 'ignore', output: 'html' });
+  } catch (err) {
+    assert.fail(`${where} KaTeX 渲染失败：${err.message}`);
+  }
+  checks += 1;
+};
+const scanInline = (text, where) => {
+  if (typeof text !== 'string') return;
+  const re = /\$([^$]+)\$/g;
+  let match;
+  while ((match = re.exec(text)) !== null) renderTex(match[1], false, where);
+};
+for (const card of knowledgeCards) {
+  renderTex(card.formula, true, `${card.id} 主公式`);
+  const texts = [
+    card.statement, card.intuition, card.explanation, card.pitfall,
+    card.selfCheck.question, card.selfCheck.answer,
+    ...card.conditions, ...card.subtopics, ...card.related,
+    ...card.deepDive.flatMap((block) => [block.heading, ...block.items]),
+    card.example.prompt, ...card.example.steps, card.example.conclusion,
+    ...card.examTips, card.reference,
+  ];
+  for (const text of texts) scanInline(text, card.id);
+}
 
 console.log(`MathDesk 数学与内容校验通过：${checks} 项断言。`);

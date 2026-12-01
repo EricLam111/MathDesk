@@ -41,6 +41,7 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
   const [dwellRun, setDwellRun] = useState(0);
   const dwellTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
+  const lastWheelAt = useRef(0);
   const open = pinned || hoverPhase === 'open';
   const arming = !pinned && hoverPhase === 'arming';
   const panelId = `detail-${card.id}`;
@@ -54,9 +55,20 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
 
   useEffect(() => clearTimers, []);
 
+  useEffect(() => {
+    const cancelArmingOnWheel = () => {
+      lastWheelAt.current = performance.now();
+      if (dwellTimer.current === null) return;
+      clearTimers();
+      setHoverPhase('idle');
+    };
+    window.addEventListener('wheel', cancelArmingOnWheel, { passive: true });
+    return () => window.removeEventListener('wheel', cancelArmingOnWheel);
+  }, []);
+
 
   const handleMouseEnter = () => {
-    if (pinned) return;
+    if (pinned || performance.now() - lastWheelAt.current < 350 || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     clearTimers();
     setDwellRun((value) => value + 1);
     setHoverPhase('arming');
@@ -121,6 +133,10 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
       <div className="formula-sheet">
         <MathTex tex={card.formula} display />
       </div>
+      <div className="intuition-line">
+        <Lightbulb size={17} aria-hidden="true" />
+        <p><strong>一句话理解：</strong><RichText text={card.intuition} /></p>
+      </div>
       <p className="article-statement"><RichText text={card.statement} /></p>
       <ul className="subtopic-row" aria-label="本节覆盖的小节">
         {card.subtopics.map((topic) => <li key={topic}>{topic}</li>)}
@@ -165,6 +181,14 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
                 ))}
               </ol>
               <p className="example-conclusion"><RichText text={card.example.conclusion} /></p>
+            </section>
+            <section className="detail-selfcheck">
+              <h4><Check size={16} aria-hidden="true" />先自己答，再对答案</h4>
+              <p className="selfcheck-question"><RichText text={card.selfCheck.question} /></p>
+              <details className="selfcheck-answer">
+                <summary>想好了？展开参考答案</summary>
+                <p><RichText text={card.selfCheck.answer} /></p>
+              </details>
             </section>
             <section className="detail-tips">
               <h4><Lightbulb size={16} aria-hidden="true" />做题与考试提醒</h4>
@@ -225,7 +249,7 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
     if (!normalized) return [];
     return knowledgeCards.filter((card) => {
       const chapterTitle = chapters.find((item) => item.id === card.chapterId)?.title ?? '';
-      return [card.title, card.statement, card.explanation, card.pitfall, chapterTitle, ...card.subtopics, ...card.related]
+      return [card.title, card.statement, card.intuition, card.explanation, card.pitfall, card.selfCheck.question, card.selfCheck.answer, chapterTitle, ...card.subtopics, ...card.related]
         .join(' ').toLowerCase().includes(normalized);
     });
   }, [query]);
@@ -236,7 +260,7 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
         <div>
           <p className="section-kicker"><BookOpen size={16} />全课程知识导航</p>
           <h1>先看清条件，<br />再套用结论。</h1>
-          <p>按教材十二章梳理核心知识卡。每张卡先讲清“结论是什么、何时才能用、为什么这样理解”，把推导细节、分步例题和考场提醒收进下方抽屉，悬停或点击按钮即可展开。</p>
+          <p>按教材十二章梳理核心知识卡。每张卡先用“一句话理解”建立直观，再讲清“结论是什么、何时才能用、为什么这样成立”；推导细节、分步例题、自测问答与考场提醒收进下方抽屉，悬停或点击按钮即可展开。</p>
         </div>
         <div className="knowledge-search-wrap">
           <label htmlFor="knowledge-search">搜索概念、定理或易错点</label>
@@ -279,7 +303,7 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
         </section>
       ) : (
         <div className="knowledge-layout">
-          <nav className="chapter-index" aria-label="知识章节" onMouseLeave={() => setPreviewChapter(null)}>
+          <nav className="chapter-index" aria-label="知识章节" onMouseLeave={() => setPreviewChapter(null)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreviewChapter(null); }}>
             {chapters.map((item) => {
               const isPreview = previewChapter === item.id;
               return (

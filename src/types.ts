@@ -71,6 +71,10 @@ export interface KnowledgeCard {
   kind: CardKind;
   formula: string;
   statement: string;
+  /** 一句话直觉：先用生活化语言建立图像，再读形式化表述。 */
+  intuition: string;
+  /** 检索练习：先自己作答，再展开参考答案（渲染在例题之后）。 */
+  selfCheck: { question: string; answer: string };
   conditions: string[];
   explanation: string;
   pitfall: string;

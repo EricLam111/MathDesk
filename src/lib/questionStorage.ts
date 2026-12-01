@@ -2,6 +2,15 @@ import type { QuestionEntry } from '../types';
 
 const STORAGE_KEY = 'mathdesk.questions.v1';
 const LIMIT_ACCEPTED = ['1/2', '0.5', '\\frac{1}{2}', '\\dfrac{1}{2}', '\\frac12', '\\dfrac12'];
+const RECOVERY_KEY = `${STORAGE_KEY}.recovery`;
+
+function keepRecoveryCopy(raw: string) {
+  try {
+    localStorage.setItem(RECOVERY_KEY, raw);
+  } catch {
+    // The valid entries still load even if the recovery copy cannot be written.
+  }
+}
 
 function withExactLimitCheck(entry: QuestionEntry): QuestionEntry {
   if (entry.id === 'q-limit-equivalent' && entry.answerCheck === undefined) {
@@ -81,13 +90,21 @@ export function isQuestionEntry(value: unknown): value is QuestionEntry {
 }
 
 export function loadQuestions() {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) return examples();
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.every(isQuestionEntry)) return examples();
-    return parsed.map(withExactLimitCheck);
+    if (!Array.isArray(parsed)) {
+      keepRecoveryCopy(raw);
+      return examples();
+    }
+    const valid = parsed.filter(isQuestionEntry).map(withExactLimitCheck);
+    if (valid.length !== parsed.length) keepRecoveryCopy(raw);
+    if (parsed.length > 0 && valid.length === 0) return examples();
+    return valid;
   } catch {
+    if (raw !== null) keepRecoveryCopy(raw);
     return examples();
   }
 }
