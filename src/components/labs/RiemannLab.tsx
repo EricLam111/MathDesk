@@ -35,14 +35,20 @@ export function RiemannLab({ onAddNote }: { onAddNote: (request: NoteRequest) =>
     const y = mapY(config.fn(sampleX));
     return <rect key={i} x={mapX(x0)} y={y} width={Math.max(0.5, mapX(x1) - mapX(x0))} height={base - y} className="riemann-partition" />;
   });
-  const integralFormula = functionId === 'square'
-    ? '\\int_0^1 x^2\\,dx=\\frac13'
-    : functionId === 'sine' ? '\\int_0^\\pi \\sin x\\,dx=2' : '\\int_0^1 e^x\\,dx=e-1';
+  const integralFormulas: Record<RiemannFunctionId, string> = {
+    square: '\\int_0^1 x^2\\,dx=\\frac13',
+    sine: '\\int_0^\\pi \\sin x\\,dx=2',
+    exp: '\\int_0^1 e^x\\,dx=e-1',
+    ln1p: '\\int_0^1 \\ln(1+x)\\,dx=2\\ln 2-1',
+    inv1p: '\\int_0^1 \\frac{1}{1+x^2}\\,dx=\\frac{\\pi}{4}',
+    sqrt: '\\int_0^1 \\sqrt{x}\\,dx=\\frac{2}{3}',
+  };
+  const integralFormula = integralFormulas[functionId];
 
   return (
     <section className="experiment">
       <header className="experiment-header">
-        <div><p>一元函数积分学 · 数值逼近</p><h2>分割变细时，面积如何靠近？</h2></div>
+        <div><p>一元函数积分学 · 数值逼近</p><h2>把区间切得越细，矩形面积和怎样靠近真实积分？</h2></div>
         <span className="experiment-tag">数值实验</span>
       </header>
       <div className="experiment-formula"><MathTex tex={integralFormula} display /></div>
@@ -64,7 +70,19 @@ export function RiemannLab({ onAddNote }: { onAddNote: (request: NoteRequest) =>
           <div className="plot-legend"><span><i className="legend-partition" />分割近似</span><span><i className="legend-curve" />被积函数曲线</span></div>
         </div>
         <aside className="experiment-controls">
-          <Segmented label="被积函数" value={functionId} onChange={setFunctionId} options={[{ value: 'square', label: 'x²' }, { value: 'sine', label: 'sin x' }, { value: 'exp', label: 'eˣ' }]} />
+          <Segmented
+            label="被积函数"
+            value={functionId}
+            onChange={setFunctionId}
+            options={[
+              { value: 'square', label: 'x²' },
+              { value: 'sine', label: 'sin x' },
+              { value: 'exp', label: 'eˣ' },
+              { value: 'ln1p', label: 'ln(1+x)' },
+              { value: 'inv1p', label: '1/(1+x²)' },
+              { value: 'sqrt', label: '√x' },
+            ]}
+          />
           <Segmented label="近似方法" value={method} onChange={setMethod} options={[{ value: 'left', label: '左端点' }, { value: 'right', label: '右端点' }, { value: 'midpoint', label: '中点' }, { value: 'trapezoid', label: '梯形' }]} />
           <Slider label="等分数 n" value={n} min={2} max={80} step={1} onChange={setN} />
           <div className="metric-grid metric-grid-three">
@@ -75,15 +93,15 @@ export function RiemannLab({ onAddNote }: { onAddNote: (request: NoteRequest) =>
         </aside>
       </div>
       <div className="observation-grid">
-        <section><span>观察</span><h3>方法与分割数共同影响误差</h3><p>比较同一 n 下的四种方法，再固定方法增加 n。对光滑函数，中点法与梯形法通常表现出更快的误差下降。</p></section>
-        <section className="strict-conclusion"><span>严格结论</span><h3>有限分割通常不是精确积分</h3><p>Riemann 积分由分割细化后的极限定义。连续函数在该闭区间上可积，但屏幕上的有限误差不能替代可积性证明。</p></section>
+        <section><span>观察</span><h3>取点方式与分割份数共同决定误差大小</h3><p>先在同一个 n 下对比左端点、右端点、中点与梯形四种近似，再拖大 n。对于光滑曲线，中点法与梯形法往往比左右端点法收敛得快得多。</p></section>
+        <section className="strict-conclusion"><span>严格结论</span><h3>有限等分近似不等于严格定积分</h3><p>Riemann 定积分定义为最大段长趋于 0 时的极限。闭区间连续函数保证可积，但屏幕上有限步的数值误差只能帮助建立直觉，不能替代可积性证明。</p></section>
       </div>
-      <Notice>误差是相对于本页给出的精确原函数计算的；改变被积函数后，精确值与图像坐标会同步更新。</Notice>
+      <Notice>这里的误差是用本页已知的精确原函数值对照出来的；切换不同被积函数时，精确值与坐标轴刻度会同步刷新。</Notice>
       <button type="button" className="button button-outline experiment-note-button" onClick={() => onAddNote({
         title: 'Riemann 和逼近不等于严格积分', chapterId: 'integral',
         question: `用${method}法将 ${config.label} 的积分区间 ${n} 等分，近似值与误差如何变化？`,
-        error: '把有限分割的近似值直接当作积分定义，或只凭几个 n 的数值就宣称收敛。',
-        correction: `本例精确值为 ${config.exact}。应通过 Riemann 可积理论与分割极限说明收敛，数值表仅用于观察误差。`,
+        error: '把有限等分算出来的矩形面积和直接当成积分定义，或仅凭几个 n 的数值表就宣称收敛。',
+        correction: `本例精确值为 ${config.exact}。定积分需要通过任意分割且最大长度趋于零时的极限来严格定义，数值表只用来直观观察误差趋势。`,
         reference: '同济大学《高等数学》第五章“定积分的概念与性质”',
       })}><Plus size={16} />记录本次数值观察</button>
     </section>

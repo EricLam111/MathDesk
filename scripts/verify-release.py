@@ -49,8 +49,8 @@ with sync_playwright() as p:
     expect(chapters).to_have_count(12)
     for i in range(12):
         chapters.nth(i).click()
-        expect(page.locator('.knowledge-article')).to_have_count(6)
-        formulas(6)
+        expect(page.locator('.knowledge-article')).to_have_count(8)
+        formulas(8)
         no_overflow()
     page.locator('.chapter-index button').nth(3).focus()
     expect(page.locator('.chapter-topics.is-open')).to_have_count(1)
@@ -60,7 +60,7 @@ with sync_playwright() as p:
     # 悬停展开：章节小节清单与卡片细节抽屉
     page.locator('.chapter-index button').nth(2).hover()
     expect(page.locator('.chapter-topics.is-open')).to_have_count(1)
-    expect(page.locator('.chapter-topics.is-open li')).to_have_count(6)
+    expect(page.locator('.chapter-topics.is-open li')).to_have_count(8)
     first = page.locator('.knowledge-article').first
     next_card = page.locator('.knowledge-article').nth(1)
     first.scroll_into_view_if_needed()
@@ -189,6 +189,6 @@ with sync_playwright() as p:
     assert not errors, errors
     assert not network, network
     assert not formula_warnings, formula_warnings
-    print('72 cards / 12 chapters, hover + pinned drawers, filtered search focus, notebook persistence/export/import merge/delete, zero network/errors: OK')
+    print('96 cards / 12 chapters, hover + pinned drawers, filtered search focus, notebook persistence/export/import merge/delete, zero network/errors: OK')
     ctx.close()
     browser.close()

@@ -1,10 +1,21 @@
-import { useState } from 'react';
-import { BookOpen, BookOpenCheck, FlaskConical, Menu, NotebookPen, ShieldCheck, WifiOff, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { BookOpen, BookOpenCheck, FlaskConical, Menu, Moon, NotebookPen, ShieldCheck, Sun, WifiOff, X } from 'lucide-react';
 import type { LabId, NoteRequest, ViewId } from './types';
 import { Knowledge } from './components/Knowledge';
 import { Lab } from './components/Lab';
 import { Notebook } from './components/Notebook';
 import { QuestionBank } from './components/QuestionBank';
+
+const THEME_STORAGE_KEY = 'mathdesk.theme.v1';
+type ThemeMode = 'light' | 'dark';
+
+function readInitialTheme(): ThemeMode {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
 
 const navigation = [
   { id: 'knowledge' as const, title: '知识导航', subtitle: '12 章核心概念与易错点', icon: BookOpen },
@@ -15,12 +26,24 @@ const navigation = [
 
 export default function App() {
   const [view, setView] = useState<ViewId>('knowledge');
-  const [activeLab, setActiveLab] = useState<LabId>('paths');
+  const [activeLab, setActiveLab] = useState<LabId>('epsilon');
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [noteRequest, setNoteRequest] = useState<(NoteRequest & { requestId: number }) | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
+  const [knowledgeChapterTarget, setKnowledgeChapterTarget] = useState<{ chapterId: string; requestId: number } | null>(null);
+  const [questionChapterTarget, setQuestionChapterTarget] = useState<{ chapterId: string; requestId: number } | null>(null);
   const currentNavigation = navigation.find((item) => item.id === view)!;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota / private mode failures.
+    }
+  }, [theme]);
 
   const changeView = (next: ViewId) => {
     setView(next);
@@ -39,7 +62,17 @@ export default function App() {
   };
   const openQuestion = (questionId: string) => {
     setSelectedQuestionId(questionId);
+    setQuestionChapterTarget(null);
     changeView('questions');
+  };
+  const openChapterQuestions = (chapterId: string) => {
+    setSelectedQuestionId(null);
+    setQuestionChapterTarget({ chapterId, requestId: Date.now() });
+    changeView('questions');
+  };
+  const openKnowledgeChapter = (chapterId: string) => {
+    setKnowledgeChapterTarget({ chapterId, requestId: Date.now() });
+    changeView('knowledge');
   };
   const openLab = (lab: LabId) => {
     setActiveLab(lab);
@@ -81,12 +114,24 @@ export default function App() {
           <header className="app-topbar">
             <button type="button" className="mobile-menu icon-button" aria-label={mobileOpen ? '关闭导航' : '打开导航'} onClick={() => setMobileOpen((open) => !open)}>{mobileOpen ? <X size={20} /> : <Menu size={20} />}</button>
             <p><span>MathDesk</span><i>/</i>{currentNavigation.title}</p>
-            <div className="runtime-badge"><span />本地运行</div>
+            <div className="topbar-tools">
+              <button
+                type="button"
+                className="theme-toggle"
+                aria-label={theme === 'dark' ? '切换浅色模式' : '切换夜间模式'}
+                aria-pressed={theme === 'dark'}
+                onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
+              >
+                {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+                <span>{theme === 'dark' ? '浅色' : '夜间'}</span>
+              </button>
+              <div className="runtime-badge"><span />本地运行</div>
+            </div>
           </header>
           <div className="workspace" id="main-content" tabIndex={-1}>
-            {view === 'knowledge' && <Knowledge onAddNote={addNote} onOpenLab={openLab} />}
+            {view === 'knowledge' && <Knowledge onAddNote={addNote} onOpenLab={openLab} chapterTarget={knowledgeChapterTarget} onOpenChapterQuestions={openChapterQuestions} />}
             {view === 'lab' && <Lab activeLab={activeLab} onLabChange={setActiveLab} onAddNote={addNote} />}
-            {view === 'questions' && <QuestionBank initialQuestionId={selectedQuestionId} onAddNote={addNote} onOpenNote={openNote} onQuestionSelect={setSelectedQuestionId} />}
+            {view === 'questions' && <QuestionBank initialQuestionId={selectedQuestionId} chapterTarget={questionChapterTarget} onOpenKnowledgeChapter={openKnowledgeChapter} onAddNote={addNote} onOpenNote={openNote} onQuestionSelect={setSelectedQuestionId} />}
             {view === 'notebook' && <Notebook initialEntryId={selectedNoteId} onOpenQuestion={openQuestion} noteRequest={noteRequest} onRequestHandled={() => setNoteRequest(null)} />}
           </div>
         </main>

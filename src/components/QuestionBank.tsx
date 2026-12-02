@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ArrowRight, BookOpenCheck, Check, CheckCircle2, Download, Edit3, FileQuestion, Filter, Lightbulb, Link2, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from 'react';
+import { ArrowLeft, ArrowRight, BookOpen, BookOpenCheck, Check, CheckCircle2, Download, Edit3, FileQuestion, Lightbulb, Link2, Plus, RotateCcw, Search, Shuffle, Trash2, Upload, X } from 'lucide-react';
 import { chapters, chapterById } from '../data/chapters';
 import type { NoteRequest, QuestionDifficulty, QuestionDraft, QuestionEntry, QuestionStatus, QuestionType } from '../types';
 import { exportQuestions, loadQuestions, parseImportedQuestions, saveQuestions } from '../lib/questionStorage';
@@ -10,9 +10,11 @@ import { RichText } from './RichText';
 
 interface QuestionBankProps {
   initialQuestionId: string | null;
+  chapterTarget?: { chapterId: string; requestId: number } | null;
+  onOpenKnowledgeChapter?: (chapterId: string) => void;
   onAddNote: (request: NoteRequest) => void;
   onOpenNote: (noteId: string) => void;
-  onQuestionSelect: (questionId: string) => void;
+  onQuestionSelect: (questionId: string | null) => void;
 }
 
 type StatusFilter = 'all' | QuestionStatus;
@@ -27,13 +29,16 @@ const newDraft = (): QuestionDraft => ({
   difficulty: '基础', source: '', status: 'unseen', answerCheck: 'manual', acceptedAnswers: [],
 });
 
-export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuestionSelect }: QuestionBankProps) {
+export function QuestionBank({ initialQuestionId, chapterTarget, onOpenKnowledgeChapter, onAddNote, onOpenNote, onQuestionSelect }: QuestionBankProps) {
   const [questions, setQuestions] = useState<QuestionEntry[]>(loadQuestions);
   const [selectedId, setSelectedId] = useState<string | null>(initialQuestionId);
+  const [browsingHub, setBrowsingHub] = useState<boolean>(() => !initialQuestionId && !chapterTarget);
   const [query, setQuery] = useState('');
   const [chapterFilter, setChapterFilter] = useState('all');
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [quizIds, setQuizIds] = useState<string[] | null>(null);
+  const [quizResults, setQuizResults] = useState<Record<string, boolean>>({});
   const [choice, setChoice] = useState('');
   const [response, setResponse] = useState('');
   const [hintOpen, setHintOpen] = useState(false);
@@ -46,10 +51,20 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
   const [storageOk, setStorageOk] = useState(true);
   const [notes] = useState(loadEntries);
   const fileInput = useRef<HTMLInputElement>(null);
+  const lastReportedId = useRef<string | null>(initialQuestionId);
+
+  const reportQuestionSelect = (id: string | null) => {
+    lastReportedId.current = id;
+    onQuestionSelect(id);
+  };
 
   useEffect(() => { setStorageOk(saveQuestions(questions)); }, [questions]);
   useEffect(() => {
-    if (!initialQuestionId || initialQuestionId === selectedId) return;
+    if (!initialQuestionId || initialQuestionId === selectedId || initialQuestionId === lastReportedId.current) return;
+    lastReportedId.current = initialQuestionId;
+    setQuizIds(null);
+    setQuizResults({});
+    setBrowsingHub(false);
     setSelectedId(initialQuestionId);
     setQuery('');
     setChapterFilter('all');
@@ -57,25 +72,81 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
     setStatusFilter('all');
   }, [initialQuestionId]);
   useEffect(() => {
+    if (!chapterTarget) return;
+    const firstId = questions.find((entry) => entry.chapterId === chapterTarget.chapterId)?.id ?? null;
+    setQuizIds(null);
+    setQuizResults({});
+    setChapterFilter(chapterTarget.chapterId);
+    setDifficultyFilter('all');
+    setStatusFilter('all');
+    setQuery('');
+    setBrowsingHub(false);
+    setSelectedId(firstId);
+  }, [chapterTarget]);
+  useEffect(() => {
+    if (!formOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFormOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [formOpen]);
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const inHub = browsingHub && !query.trim();
+
+  const chapterCounts = useMemo(() => {
+    const map = new Map<string, { total: number; mastered: number; topics: string[]; firstId: string | null }>();
+    for (const chapter of chapters) {
+      const items = questions.filter((entry) => entry.chapterId === chapter.id);
+      const topics = Array.from(new Set(items.map((item) => item.topic))).slice(0, 4);
+      map.set(chapter.id, {
+        total: items.length,
+        mastered: items.filter((item) => item.status === 'mastered').length,
+        topics,
+        firstId: items[0]?.id ?? null,
+      });
+    }
+    return map;
+  }, [questions]);
+
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
+    if (quizIds !== null) {
+      const order = new Map(quizIds.map((id, idx) => [id, idx]));
+      return questions
+        .filter((entry) => {
+          if (!order.has(entry.id)) return false;
+          if (chapterFilter !== 'all' && entry.chapterId !== chapterFilter) return false;
+          if (difficultyFilter !== 'all' && entry.difficulty !== difficultyFilter) return false;
+          if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
+          return !normalized || [entry.title, entry.stem, entry.topic, entry.explanation].join(' ').toLowerCase().includes(normalized);
+        })
+        .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    }
     return questions.filter((entry) => {
       if (chapterFilter !== 'all' && entry.chapterId !== chapterFilter) return false;
       if (difficultyFilter !== 'all' && entry.difficulty !== difficultyFilter) return false;
       if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
       return !normalized || [entry.title, entry.stem, entry.topic, entry.explanation].join(' ').toLowerCase().includes(normalized);
     }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [questions, query, chapterFilter, difficultyFilter, statusFilter]);
+  }, [questions, quizIds, query, chapterFilter, difficultyFilter, statusFilter]);
+
   const selectedInFilter = filtered.find((entry) => entry.id === selectedId) ?? filtered[0] ?? null;
   const activeQuestion = questions.find((entry) => entry.id === selectedId) ?? null;
   const selected = answerOpen && activeQuestion ? activeQuestion : selectedInFilter;
+  const currentIndex = selected ? filtered.findIndex((entry) => entry.id === selected.id) : -1;
   const linkedNotes = selected ? notes.filter((note) => note.questionId === selected.id) : [];
   const exactShort = selected?.type === 'short' && selected.answerCheck === 'exact';
+  const reviewCount = useMemo(() => questions.filter((entry) => entry.status === 'review').length, [questions]);
+  const quizAnsweredCount = quizIds ? quizIds.filter((id) => id in quizResults).length : 0;
+  const quizCorrectCount = quizIds ? quizIds.filter((id) => quizResults[id]).length : 0;
+  const quizFinished = Boolean(quizIds && quizIds.length > 0 && quizAnsweredCount === quizIds.length);
+
   useEffect(() => {
     setChoice('');
     setResponse('');
@@ -85,8 +156,61 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
   }, [selected?.id]);
 
   useEffect(() => {
-    if (selected && selectedId) onQuestionSelect(selected.id);
-  }, [selected?.id]);
+    if (!inHub && selected && selectedId) reportQuestionSelect(selected.id);
+  }, [inHub, selected?.id, selectedId]);
+
+  const enterChapter = (nextChapterId: string) => {
+    setQuizIds(null);
+    setQuizResults({});
+    setChapterFilter(nextChapterId);
+    setDifficultyFilter('all');
+    setStatusFilter('all');
+    setQuery('');
+    setBrowsingHub(false);
+    if (nextChapterId === 'all') {
+      setSelectedId(questions[0]?.id ?? null);
+    } else {
+      const firstId = chapterCounts.get(nextChapterId)?.firstId ?? null;
+      setSelectedId(firstId);
+    }
+  };
+
+  const startRandomQuiz = () => {
+    const pool = [...questions];
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const picked = pool.slice(0, 10).map((entry) => entry.id);
+    if (picked.length === 0) return;
+    setQuizIds(picked);
+    setQuizResults({});
+    setChapterFilter('all');
+    setDifficultyFilter('all');
+    setStatusFilter('all');
+    setQuery('');
+    setBrowsingHub(false);
+    setSelectedId(picked[0]);
+  };
+
+  const startReviewMode = () => {
+    const firstReview = questions.find((entry) => entry.status === 'review');
+    if (!firstReview) return;
+    setQuizIds(null);
+    setQuizResults({});
+    setChapterFilter('all');
+    setDifficultyFilter('all');
+    setStatusFilter('review');
+    setQuery('');
+    setBrowsingHub(false);
+    setSelectedId(firstReview.id);
+  };
+
+  const moveQuestion = (delta: number) => {
+    if (currentIndex < 0) return;
+    const next = filtered[currentIndex + delta];
+    if (next) setSelectedId(next.id);
+  };
 
   const markStatus = (status: QuestionStatus) => {
     if (!selected) return;
@@ -97,6 +221,9 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
     if (!choice) { setToast('请先选择一个选项。'); return; }
     const correct = choice === selected.answer;
     setResult(correct ? 'correct' : 'incorrect');
+    if (quizIds?.includes(selected.id)) {
+      setQuizResults((current) => ({ ...current, [selected.id]: correct }));
+    }
     markStatus(correct ? 'mastered' : 'review');
     setAnswerOpen(true);
   };
@@ -110,9 +237,54 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
     if (!response.trim()) { setToast('先填写最终答案，再核对。'); return; }
     const correct = isAnswerCorrect(response, selected.answer, selected.acceptedAnswers);
     setResult(correct ? 'correct' : 'incorrect');
+    if (quizIds?.includes(selected.id)) {
+      setQuizResults((current) => ({ ...current, [selected.id]: correct }));
+    }
     markStatus(correct ? 'mastered' : 'review');
     setAnswerOpen(true);
   };
+
+  useEffect(() => {
+    if (inHub || formOpen || !selected) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+        if (tag === 'INPUT' && !['radio', 'checkbox'].includes((target as HTMLInputElement).type)) return;
+      }
+      const key = event.key.toLowerCase();
+      if (!answerOpen && selected.type === 'choice') {
+        const keyMap: Record<string, number> = { a: 0, b: 1, c: 2, d: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
+        if (key in keyMap && keyMap[key] < selected.options.length) {
+          event.preventDefault();
+          setChoice(String.fromCharCode(65 + keyMap[key]));
+          setResult(null);
+          return;
+        }
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!answerOpen) {
+          if (selected.type === 'choice') checkAnswer();
+          else if (exactShort) checkShortAnswer();
+        } else if (currentIndex >= 0 && currentIndex < filtered.length - 1) {
+          moveQuestion(1);
+        }
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        moveQuestion(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        moveQuestion(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
   const resetAttempt = () => {
     setChoice('');
     setResponse('');
@@ -198,11 +370,13 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
     if (editingId) {
       setQuestions((current) => current.map((entry) => entry.id === editingId ? { ...entry, ...normalizedDraft, options, updatedAt: now } : entry));
       setSelectedId(editingId);
+      setBrowsingHub(false);
       setToast('题目已更新');
     } else {
       const id = globalThis.crypto?.randomUUID?.() ?? `question-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       setQuestions((current) => [{ ...normalizedDraft, options, id, createdAt: now, updatedAt: now }, ...current]);
       setSelectedId(id);
+      setBrowsingHub(false);
       setQuery('');
       setChapterFilter('all');
       setDifficultyFilter('all');
@@ -226,6 +400,7 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
       const imported = parseImportedQuestions(await file.text());
       setQuestions((current) => [...new Map([...current, ...imported].map((entry) => [entry.id, entry])).values()]);
       setSelectedId(imported[0]?.id ?? null);
+      setBrowsingHub(false);
       setQuery('');
       setChapterFilter('all');
       setDifficultyFilter('all');
@@ -241,8 +416,8 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
       <header className="page-intro notebook-intro">
         <div>
           <p className="section-kicker"><BookOpenCheck size={16} />练习题库</p>
-          <h1>先自己动手推一遍，<br />再核对条件与解析。</h1>
-          <p>所有题目和作答进度都保存在本地。做完一题后，可以把易错步骤一键转存到纠错本，后续还能随时从纠错记录跳回原题复习。</p>
+          <h1>按专题挑题练手，<br />一步核对条件与解析。</h1>
+          <p>全 12 章核心题已升级为选择题形式，点选即可即时判分；所有作答进度保存在本地，做错随时一键转存纠错本。</p>
         </div>
         <div className="notebook-actions">
           <button type="button" className="button button-primary" onClick={openCreate}><Plus size={17} />新建题目</button>
@@ -258,78 +433,260 @@ export function QuestionBank({ initialQuestionId, onAddNote, onOpenNote, onQuest
         <span><strong>{questions.filter((entry) => entry.status === 'review').length}</strong> 道待复习</span>
         <span className="local-only"><FileQuestion size={15} />题库与纠错本分别独立导出备份</span>
       </div>
-      <div className="notebook-toolbar">
-        <div className="search-field notebook-search"><Search size={17} /><input aria-label="搜索题库" placeholder="搜索题干、知识点或解析" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-        <div className="filter-group"><Filter size={16} aria-hidden="true" />
-          <select aria-label="题库章节筛选" value={chapterFilter} onChange={(event) => setChapterFilter(event.target.value)}><option value="all">全部章节</option>{chapters.map((chapter) => <option key={chapter.id} value={chapter.id}>{chapter.shortTitle}</option>)}</select>
-          <select aria-label="难度筛选" value={difficultyFilter} onChange={(event) => setDifficultyFilter(event.target.value as DifficultyFilter)}><option value="all">全部难度</option>{difficultyLabels.map((difficulty) => <option key={difficulty}>{difficulty}</option>)}</select>
-          <select aria-label="练习状态筛选" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}><option value="all">全部状态</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+
+      <div className="question-search-bar">
+        <div className="search-field notebook-search">
+          <Search size={17} />
+          <input aria-label="搜索题库" placeholder="搜索题干、知识点或解析（输入关键词直接定位题目）" value={query} onChange={(event) => setQuery(event.target.value)} />
+          {query && (
+            <button type="button" className="icon-button search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
+              <X size={15} />
+            </button>
+          )}
         </div>
       </div>
-      <div className="notebook-layout question-layout">
-        <section className="entry-list question-list" aria-label="题目列表">
-          {filtered.length === 0 ? (
-            <div className="empty-state"><FileQuestion size={28} /><h3>{questions.length === 0 ? '题库还是空的' : '没有匹配的题目'}</h3><p>{questions.length === 0 ? '添加一道自己的题，开始建立个人题库。' : '调整搜索词或筛选条件后再试。'}</p>{questions.length === 0 && <button type="button" className="button button-primary" onClick={openCreate}>新建第一道题</button>}</div>
-          ) : filtered.map((entry, index) => (
-            <button type="button" key={entry.id} className={`entry-list-item ${selected?.id === entry.id ? 'is-active' : ''}`} onClick={() => setSelectedId(entry.id)}>
-              <span className="entry-kind"><FileQuestion size={15} />{String(index + 1).padStart(2, '0')} · {entry.type === 'choice' ? '选择题' : entry.answerCheck === 'exact' ? '简答 · 自动核对' : '简答题'}</span>
-              <span className={`difficulty difficulty-${entry.difficulty}`}>{entry.difficulty}</span>
-              <strong>{entry.title}</strong>
-              <small>{chapterById.get(entry.chapterId)?.shortTitle ?? '未分类'} · {statusLabels[entry.status]}</small>
-              {notes.some((note) => note.questionId === entry.id) && <span className="question-linked"><Link2 size={12} />已关联纠错</span>}
-            </button>
-          ))}
+
+      {inHub ? (
+        <section className="question-hub" aria-label="按章节进入练习">
+          <div className="question-hub-header">
+            <div>
+              <h2>先选章节主题，再集中练习</h2>
+              <p>点击任意章节卡片直接进入对应专题；也可以开启随机 10 题自测，或专攻待复习错题。</p>
+            </div>
+            <div className="question-hub-actions">
+              <button type="button" className="button button-primary" onClick={startRandomQuiz} disabled={questions.length === 0}>
+                <Shuffle size={15} />随机 10 题自测
+              </button>
+              <button type="button" className="button button-outline" onClick={startReviewMode} disabled={reviewCount === 0}>
+                <RotateCcw size={15} />只刷待复习 ({reviewCount})
+              </button>
+              <button type="button" className="button button-outline" onClick={() => enterChapter('all')}>
+                查看全部 {questions.length} 题 <ArrowRight size={15} />
+              </button>
+            </div>
+          </div>
+          <div className="question-chapter-grid">
+            {chapters.map((chapter) => {
+              const stats = chapterCounts.get(chapter.id) ?? { total: 0, mastered: 0, topics: [], firstId: null };
+              const pct = stats.total > 0 ? Math.round((stats.mastered / stats.total) * 100) : 0;
+              return (
+                <button
+                  type="button"
+                  key={chapter.id}
+                  className="question-chapter-card"
+                  style={{ '--chapter-color': chapter.color } as CSSProperties}
+                  onClick={() => enterChapter(chapter.id)}
+                >
+                  <div className="chapter-card-top">
+                    <span className="chapter-card-order">{String(chapter.order).padStart(2, '0')}</span>
+                    <span className="chapter-card-count">{stats.total} 题</span>
+                  </div>
+                  <h3>{chapter.title}</h3>
+                  <p>{chapter.subtitle}</p>
+                  {stats.topics.length > 0 && (
+                    <div className="chapter-topic-tags">
+                      {stats.topics.map((topic) => <span key={topic}>{topic}</span>)}
+                    </div>
+                  )}
+                  <div className="chapter-card-footer">
+                    <div className="chapter-progress-meta">
+                      <span>已掌握 {stats.mastered} / {stats.total}</span>
+                      <span className="chapter-card-enter">进入练习 <ArrowRight size={13} /></span>
+                    </div>
+                    <div className="chapter-progress-bar" aria-hidden="true">
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </section>
-        <section className="entry-detail question-workspace">
-          {selected ? (
-            <article>
-              <header className="entry-detail-header">
-                <div><p>{chapterById.get(selected.chapterId)?.title} · {selected.topic}</p><h2>{selected.title}</h2></div>
-                <div className="entry-detail-actions"><button type="button" className="icon-button" aria-label="编辑题目" onClick={() => openEdit(selected)}><Edit3 size={18} /></button><button type="button" className="icon-button danger" aria-label="删除题目" onClick={() => remove(selected)}><Trash2 size={18} /></button></div>
-              </header>
-              <div className="question-meta">
-                <span>{selected.type === 'choice' ? '选择题' : exactShort ? '简答 · 自动核对' : '简答题'}</span><span>{selected.difficulty}</span><span>{selected.source || '个人题目'}</span>
-                <div className="question-status"><button type="button" className={selected.status === 'mastered' ? 'is-active' : ''} onClick={() => markStatus('mastered')}><CheckCircle2 size={14} />已掌握</button><button type="button" className={selected.status === 'review' ? 'is-active' : ''} onClick={() => markStatus('review')}>待复习</button></div>
+      ) : (
+        <>
+          {quizIds !== null && (
+            <div className="quiz-banner" role="status">
+              <div>
+                <strong>随机 10 题自测模式</strong>
+                <span>进度 {quizAnsweredCount} / {quizIds.length} · 已答对 {quizCorrectCount} 题</span>
               </div>
-              <section className="question-stem" aria-label="题干"><RichText text={selected.stem} /></section>
-              {selected.type === 'choice' ? (
-                <fieldset className="answer-options">
-                  <legend>选择一个答案</legend>
-                  {selected.options.map((option, index) => {
-                    const letter = String.fromCharCode(65 + index);
-                    return <label key={letter} className={`answer-option ${choice === letter ? 'is-selected' : ''} ${answerOpen && letter === selected.answer ? 'is-answer' : ''}`}><input type="radio" name={`answer-${selected.id}`} value={letter} checked={choice === letter} disabled={answerOpen} onChange={() => { setChoice(letter); setResult(null); }} /><span className="option-letter">{letter}</span><span><RichText text={option} /></span>{answerOpen && letter === selected.answer && <Check size={16} />}</label>;
-                  })}
-                </fieldset>
-              ) : (
-                <label className="response-field"><span>{exactShort ? '我的答案' : '我的解题思路'}</span><textarea rows={exactShort ? 3 : 5} value={response} onChange={(event) => setResponse(event.target.value)} disabled={answerOpen} placeholder={exactShort ? '只填最终结果即可，支持小数、分数或 LaTeX，例如 0.5、1/2 或 \\frac{1}{2}。' : '先试着写出所用定义、需要检查的条件和关键推导步骤，再点击“对照答案”自检。'} /></label>
-              )}
-              <div className="question-actions">
-                {selected.type === 'choice' ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkAnswer}>核对答案</button> : exactShort ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkShortAnswer}>核对答案</button> : <button type="button" className="button button-primary" disabled={answerOpen} onClick={revealAnswer}>对照答案</button>}
-                <button type="button" className="button button-outline" onClick={() => setHintOpen((open) => !open)} aria-expanded={hintOpen}><Lightbulb size={16} />{hintOpen ? '收起提示' : '查看提示'}</button>
-                {!answerOpen && <button type="button" className="button button-outline" onClick={() => { setAnswerOpen(true); }}>直接看解析</button>}
-                {answerOpen && <button type="button" className="button button-outline" onClick={resetAttempt}>再做一次</button>}
+              <button type="button" className="button button-outline" onClick={() => { setQuizIds(null); setQuizResults({}); }}>
+                退出自测
+              </button>
+            </div>
+          )}
+          {quizFinished && quizIds && (
+            <div className="quiz-summary" role="region" aria-label="自测结果总结">
+              <div>
+                <strong>本次自测完成 · 正确率 {Math.round((quizCorrectCount / quizIds.length) * 100)}%</strong>
+                <p>共 {quizIds.length} 题，答对 {quizCorrectCount} 题。做错的题目已自动加入“待复习”并可转入纠错本。</p>
               </div>
-              {hintOpen && <Notice>提示：{selected.hint || '先回到题目给出的定义与条件，再决定使用哪种方法。'}</Notice>}
-              {result && <Notice tone={result === 'correct' ? 'success' : 'warning'}>{result === 'correct' ? '回答正确，系统已自动标记为“已掌握”。' : exactShort ? '答案不一致，已标记为“待复习”。请对照下方参考答案检查化简或符号细节。' : '这个选项不正确，已标记为“待复习”。请结合下方解析找出卡点。'}</Notice>}
-              {answerOpen && (
-                <section className="answer-review">
-                  <div className="answer-key"><span>参考答案</span><strong>{selected.type === 'choice' ? selected.answer : <RichText text={selected.answer} />}</strong></div>
-                  <h3>解析与依据</h3><p><RichText text={selected.explanation} /></p>
-                  {selected.type === 'short' && !exactShort && <div className="self-check"><span>对照上方解析检查你的关键步骤与条件是否完整：</span><button type="button" onClick={() => markStatus('mastered')}><CheckCircle2 size={15} />我已答对</button><button type="button" onClick={() => markStatus('review')}>仍需复习</button></div>}
-                  <button type="button" className="button button-primary" onClick={makeNote}><Plus size={16} />把这道题记入纠错本</button>
-                </section>
-              )}
-              <section className="question-links">
-                <h3><Link2 size={17} />关联纠错记录 <span>{linkedNotes.length}</span></h3>
-                {linkedNotes.length === 0 ? <p>还没有关联记录。核对解析后，可以点击上方按钮把本题一键转入纠错本。</p> : (
-                  <ul>{linkedNotes.map((note) => <li key={note.id}><button type="button" onClick={() => onOpenNote(note.id)}><span>{note.kind === 'ai' ? 'AI 纠错' : '普通错题'}</span><strong>{note.title}</strong><ArrowRight size={16} /></button></li>)}</ul>
+              <div className="quiz-summary-actions">
+                <button type="button" className="button button-primary" onClick={startRandomQuiz}>再来 10 题</button>
+                <button type="button" className="button button-outline" onClick={() => { setQuizIds(null); setQuizResults({}); setBrowsingHub(true); reportQuestionSelect(null); }}>返回章节列表</button>
+              </div>
+            </div>
+          )}
+          <div className="question-controls">
+            <div className="question-nav-bar">
+              <div className="question-nav-actions">
+                <button
+                  type="button"
+                  className="button button-outline question-back-hub"
+                  onClick={() => { setQuery(''); setQuizIds(null); setQuizResults({}); setBrowsingHub(true); reportQuestionSelect(null); }}
+                >
+                  <ArrowLeft size={15} />返回章节列表
+                </button>
+                {chapterFilter !== 'all' && onOpenKnowledgeChapter && (
+                  <button
+                    type="button"
+                    className="button button-quiet question-back-hub"
+                    onClick={() => onOpenKnowledgeChapter(chapterFilter)}
+                  >
+                    <BookOpen size={15} />复习本章知识卡
+                  </button>
                 )}
-              </section>
-              <footer className="entry-timestamp">最后更新：{new Date(selected.updatedAt).toLocaleString('zh-CN')}</footer>
-            </article>
-          ) : <div className="empty-state"><FileQuestion size={28} /><h3>选择一道题开始练习</h3><p>从左侧题目列表选择，或新建一道自己的题。</p></div>}
-        </section>
-      </div>
+              </div>
+              <div className="chapter-pill-strip" role="group" aria-label="题库章节筛选">
+                <button
+                  type="button"
+                  className={`chapter-pill ${chapterFilter === 'all' ? 'is-active' : ''}`}
+                  onClick={() => setChapterFilter('all')}
+                >
+                  全部 <small>{questions.length}</small>
+                </button>
+                {chapters.map((chapter) => {
+                  const total = chapterCounts.get(chapter.id)?.total ?? 0;
+                  return (
+                    <button
+                      type="button"
+                      key={chapter.id}
+                      className={`chapter-pill ${chapterFilter === chapter.id ? 'is-active' : ''}`}
+                      style={{ '--chapter-color': chapter.color } as CSSProperties}
+                      onClick={() => setChapterFilter(chapter.id)}
+                    >
+                      <span>{String(chapter.order).padStart(2, '0')}</span> {chapter.shortTitle} <small>{total}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="question-filter-pills">
+              <div className="pill-group" role="group" aria-label="难度筛选">
+                <span className="pill-group-label">难度</span>
+                <button type="button" className={difficultyFilter === 'all' ? 'is-active' : ''} onClick={() => setDifficultyFilter('all')}>全部</button>
+                {difficultyLabels.map((difficulty) => (
+                  <button key={difficulty} type="button" className={difficultyFilter === difficulty ? 'is-active' : ''} onClick={() => setDifficultyFilter(difficulty)}>
+                    {difficulty}
+                  </button>
+                ))}
+              </div>
+              <div className="pill-group" role="group" aria-label="练习状态筛选">
+                <span className="pill-group-label">状态</span>
+                <button type="button" className={statusFilter === 'all' ? 'is-active' : ''} onClick={() => setStatusFilter('all')}>全部</button>
+                {Object.entries(statusLabels).map(([value, label]) => (
+                  <button key={value} type="button" className={statusFilter === value ? 'is-active' : ''} onClick={() => setStatusFilter(value as StatusFilter)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="notebook-layout question-layout">
+            <section className="entry-list question-list" aria-label="题目列表">
+              {filtered.length === 0 ? (
+                <div className="empty-state">
+                  <FileQuestion size={28} />
+                  <h3>{questions.length === 0 ? '题库还是空的' : '没有匹配的题目'}</h3>
+                  <p>{questions.length === 0 ? '添加一道自己的题，开始建立个人题库。' : '切换上方章节、难度、状态标签或清空搜索词后再试。'}</p>
+                  {questions.length === 0 && <button type="button" className="button button-primary" onClick={openCreate}>新建第一道题</button>}
+                </div>
+              ) : filtered.map((entry, index) => (
+                <button type="button" key={entry.id} className={`entry-list-item ${selected?.id === entry.id ? 'is-active' : ''}`} onClick={() => setSelectedId(entry.id)}>
+                  <span className="entry-kind"><FileQuestion size={15} />{String(index + 1).padStart(2, '0')} · {entry.type === 'choice' ? '选择题' : entry.answerCheck === 'exact' ? '简答 · 自动核对' : '简答题'}</span>
+                  <span className={`difficulty difficulty-${entry.difficulty}`}>{entry.difficulty}</span>
+                  <strong>{entry.title}</strong>
+                  <small>{chapterById.get(entry.chapterId)?.shortTitle ?? '未分类'} · {entry.topic} · {statusLabels[entry.status]}</small>
+                  {notes.some((note) => note.questionId === entry.id) && <span className="question-linked"><Link2 size={12} />已关联纠错</span>}
+                </button>
+              ))}
+            </section>
+            <section className="entry-detail question-workspace">
+              {selected ? (
+                <article>
+                  <header className="entry-detail-header">
+                    <div><p>{chapterById.get(selected.chapterId)?.title} · {selected.topic}</p><h2>{selected.title}</h2></div>
+                    <div className="entry-detail-actions"><button type="button" className="icon-button" aria-label="编辑题目" onClick={() => openEdit(selected)}><Edit3 size={18} /></button><button type="button" className="icon-button danger" aria-label="删除题目" onClick={() => remove(selected)}><Trash2 size={18} /></button></div>
+                  </header>
+                  <div className="question-meta">
+                    <span>{selected.type === 'choice' ? '选择题' : exactShort ? '简答 · 自动核对' : '简答题'}</span><span>{selected.difficulty}</span><span>{selected.source || '个人题目'}</span>
+                    <div className="question-status"><button type="button" className={selected.status === 'mastered' ? 'is-active' : ''} onClick={() => markStatus('mastered')}><CheckCircle2 size={14} />已掌握</button><button type="button" className={selected.status === 'review' ? 'is-active' : ''} onClick={() => markStatus('review')}>待复习</button></div>
+                  </div>
+                  <section className="question-stem" aria-label="题干"><RichText text={selected.stem} /></section>
+                  {selected.type === 'choice' ? (
+                    <fieldset className="answer-options">
+                      <legend>选择一个答案</legend>
+                      {selected.options.map((option, index) => {
+                        const letter = String.fromCharCode(65 + index);
+                        const isCorrectOption = answerOpen && letter === selected.answer;
+                        const isWrongPick = answerOpen && choice === letter && letter !== selected.answer;
+                        return (
+                          <label key={letter} className={`answer-option ${choice === letter ? 'is-selected' : ''} ${isCorrectOption ? 'is-answer' : ''} ${isWrongPick ? 'is-wrong' : ''}`}>
+                            <input type="radio" name={`answer-${selected.id}`} value={letter} checked={choice === letter} disabled={answerOpen} onChange={() => { setChoice(letter); setResult(null); }} />
+                            <span className="option-letter">{letter}</span>
+                            <span><RichText text={option} /></span>
+                            {isCorrectOption && <Check size={16} />}
+                            {isWrongPick && <X size={16} />}
+                          </label>
+                        );
+                      })}
+                    </fieldset>
+                  ) : (
+                    <label className="response-field"><span>{exactShort ? '我的答案' : '我的解题思路'}</span><textarea rows={exactShort ? 3 : 5} value={response} onChange={(event) => setResponse(event.target.value)} disabled={answerOpen} placeholder={exactShort ? '只填最终结果即可，支持小数、分数或 LaTeX，例如 0.5、1/2 或 \\frac{1}{2}。' : '先试着写出所用定义、需要检查的条件和关键推导步骤，再点击“对照答案”自检。'} /></label>
+                  )}
+                  <div className="question-actions">
+                    {selected.type === 'choice' ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkAnswer}>核对答案</button> : exactShort ? <button type="button" className="button button-primary" disabled={answerOpen} onClick={checkShortAnswer}>核对答案</button> : <button type="button" className="button button-primary" disabled={answerOpen} onClick={revealAnswer}>对照答案</button>}
+                    <button type="button" className="button button-outline" onClick={() => setHintOpen((open) => !open)} aria-expanded={hintOpen}><Lightbulb size={16} />{hintOpen ? '收起提示' : '查看提示'}</button>
+                    {!answerOpen && <button type="button" className="button button-outline" onClick={() => { setAnswerOpen(true); }}>直接看解析</button>}
+                    {answerOpen && <button type="button" className="button button-outline" onClick={resetAttempt}>再做一次</button>}
+                  </div>
+                  <p className="shortcut-hint">快捷键：A–D 选择答案 · Enter 核对/下一题 · ← / → 切换题目</p>
+                  {hintOpen && <Notice>提示：{selected.hint || '先回到题目给出的定义与条件，再决定使用哪种方法。'}</Notice>}
+                  {result && <Notice tone={result === 'correct' ? 'success' : 'warning'}>{result === 'correct' ? '回答正确，系统已自动标记为“已掌握”。' : exactShort ? '答案不一致，已标记为“待复习”。请对照下方参考答案检查化简或符号细节。' : '这个选项不正确，已标记为“待复习”。请结合下方解析找出卡点。'}</Notice>}
+                  {answerOpen && (
+                    <section className="answer-review">
+                      <div className="answer-key"><span>参考答案</span><strong>{selected.type === 'choice' ? selected.answer : <RichText text={selected.answer} />}</strong></div>
+                      <h3>解析与依据</h3><p><RichText text={selected.explanation} /></p>
+                      {selected.type === 'short' && !exactShort && <div className="self-check"><span>对照上方解析检查你的关键步骤与条件是否完整：</span><button type="button" onClick={() => markStatus('mastered')}><CheckCircle2 size={15} />我已答对</button><button type="button" onClick={() => markStatus('review')}>仍需复习</button></div>}
+                      <button type="button" className="button button-primary" onClick={makeNote}><Plus size={16} />把这道题记入纠错本</button>
+                    </section>
+                  )}
+                  <section className="question-links">
+                    <h3><Link2 size={17} />关联纠错记录 <span>{linkedNotes.length}</span></h3>
+                    {linkedNotes.length === 0 ? <p>还没有关联记录。核对解析后，可以点击上方按钮把本题一键转入纠错本。</p> : (
+                      <ul>{linkedNotes.map((note) => <li key={note.id}><button type="button" onClick={() => onOpenNote(note.id)}><span>{note.kind === 'ai' ? 'AI 纠错' : '普通错题'}</span><strong>{note.title}</strong><ArrowRight size={16} /></button></li>)}</ul>
+                    )}
+                  </section>
+                  {filtered.length > 1 && (
+                    <nav className="question-pager" aria-label="题目切换">
+                      <button type="button" className="button button-outline" disabled={currentIndex <= 0} onClick={() => setSelectedId(filtered[currentIndex - 1].id)}>
+                        <ArrowLeft size={15} />上一题
+                      </button>
+                      <span>第 {currentIndex + 1} / {filtered.length} 题</span>
+                      <button type="button" className="button button-outline" disabled={currentIndex < 0 || currentIndex >= filtered.length - 1} onClick={() => setSelectedId(filtered[currentIndex + 1].id)}>
+                        下一题<ArrowRight size={15} />
+                      </button>
+                    </nav>
+                  )}
+                  <footer className="entry-timestamp">最后更新：{new Date(selected.updatedAt).toLocaleString('zh-CN')}</footer>
+                </article>
+              ) : <div className="empty-state"><FileQuestion size={28} /><h3>选择一道题开始练习</h3><p>从左侧题目列表选择，或新建一道自己的题。</p></div>}
+            </section>
+          </div>
+        </>
+      )}
 
       {formOpen && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFormOpen(false); }}>

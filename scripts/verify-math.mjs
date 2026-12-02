@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chapters } from '../src/data/chapters.ts';
 import { knowledgeCards } from '../src/data/knowledge.ts';
+import { createBuiltinQuestions } from '../src/data/questions.ts';
 import {
   pathFunctionValue, pathLimit, pathPoint,
   riemannFunctions, riemannSum,
@@ -18,14 +19,14 @@ const close = (actual, expected, tolerance = 1e-10, message = '') => {
 };
 const equal = (actual, expected, message = '') => { assert.equal(actual, expected, message); checks += 1; };
 
-// 内容结构：十二章（同济教材体系）每章六张卡，且不存在重复 ID。
+// 内容结构：十二章（同济教材体系）每章八张卡，且不存在重复 ID。
 equal(chapters.length, 12, '章节数');
-equal(knowledgeCards.length, 72, '知识卡数');
+equal(knowledgeCards.length, 96, '知识卡数');
 equal(new Set(knowledgeCards.map((card) => card.id)).size, knowledgeCards.length, '知识卡 ID 唯一');
 for (const chapter of chapters) {
   const cards = knowledgeCards.filter((card) => card.chapterId === chapter.id);
-  equal(cards.length, 6, `${chapter.title}应有六张核心卡`);
-  equal(chapter.topics.length >= 5, true, `${chapter.title}应有小节清单`);
+  equal(cards.length, 8, `${chapter.title}应有八张核心卡`);
+  equal(chapter.topics.length >= 8, true, `${chapter.title}应有八项小节清单`);
   for (const card of cards) {
     assert.ok(card.formula && card.statement && card.explanation && card.pitfall && card.reference);
     assert.ok(card.conditions.length >= 3);
@@ -64,7 +65,7 @@ close(riemannSum('square', 'left', 2), 0.125, 0, 'x² 左端点 n=2');
 close(riemannSum('square', 'right', 2), 0.625, 0, 'x² 右端点 n=2');
 close(riemannSum('square', 'midpoint', 2), 0.3125, 0, 'x² 中点 n=2');
 close(riemannSum('square', 'trapezoid', 2), 0.375, 0, 'x² 梯形 n=2');
-for (const id of ['square', 'sine', 'exp']) {
+for (const id of ['square', 'sine', 'exp', 'ln1p', 'inv1p', 'sqrt']) {
   for (const method of ['left', 'right', 'midpoint', 'trapezoid']) {
     const exact = riemannFunctions[id].exact;
     const coarseError = Math.abs(riemannSum(id, method, 8) - exact);
@@ -75,7 +76,7 @@ for (const id of ['square', 'sine', 'exp']) {
   }
 }
 
-// Taylor：低阶系数、奇偶性和已知点误差。
+// Taylor：低阶系数、奇偶性、收敛区内部误差与扩展初等函数。
 close(taylorApprox('sin', 0.7, 1), 0.7, 0, 'sin 一阶展开');
 close(taylorApprox('sin', 0.7, 3), 0.7 - 0.7 ** 3 / 6, 0, 'sin 三阶展开');
 close(taylorApprox('cos', 0.7, 2), 1 - 0.7 ** 2 / 2, 0, 'cos 二阶展开');
@@ -85,11 +86,22 @@ close(taylorApprox('cos', -0.8, 10), taylorApprox('cos', 0.8, 10), 1e-14, 'cos T
 close(taylorApprox('sin', 0.5, 15), Math.sin(0.5), 1e-14, 'sin 高阶展开');
 close(taylorApprox('cos', 0.5, 14), Math.cos(0.5), 1e-14, 'cos 高阶展开');
 close(taylorApprox('exp', 1, 15), Math.E, 1e-12, 'exp 高阶展开');
+close(taylorApprox('ln1p', 0.4, 3), 0.4 - 0.4 ** 2 / 2 + 0.4 ** 3 / 3, 1e-14, 'ln(1+x) 三阶展开');
+close(taylorApprox('ln1p', 0.5, 15), Math.log(1.5), 1e-5, 'ln(1+x) 收敛区间内逼近');
+close(taylorApprox('tan', 0.3, 5), 0.3 + 0.3 ** 3 / 3 + (2 / 15) * 0.3 ** 5, 1e-14, 'tan 五阶展开');
+close(taylorApprox('tan', 0.5, 15), Math.tan(0.5), 1e-6, 'tan 收敛区间内逼近');
+close(taylorApprox('binomial', 0.5, 15, 0.5), Math.sqrt(1.5), 1e-5, '(1+x)^0.5 收敛区间内逼近');
+close(taylorApprox('binomial', 0.4, 4, -1), 1 - 0.4 + 0.4 ** 2 - 0.4 ** 3 + 0.4 ** 4, 1e-14, '(1+x)^-1 等比展开');
+close(taylorApprox('binomial', 1.7, 2, 2), (1 + 1.7) ** 2, 1e-14, '(1+x)^2 二阶即精确');
+close(taylorApprox('powerBase', 0.8, 15, 1), 2 ** 0.8, 1e-10, '(1+a)^x a=1 高阶展开');
+close(taylorApprox('powerBase', 1.2, 15, Math.E - 1), Math.exp(1.2), 1e-10, '(1+a)^x 退化为 e^x');
+close(taylorApprox('arctan', 0.5, 5), 0.5 - 0.5 ** 3 / 3 + 0.5 ** 5 / 5, 1e-14, 'arctan 五阶展开');
+close(taylorApprox('arctan', 0.5, 15), Math.atan(0.5), 1e-6, 'arctan 收敛区间内逼近');
 const xForEquivalentCheck = 0.001;
 const ratio = (Math.tan(xForEquivalentCheck) - Math.sin(xForEquivalentCheck)) / xForEquivalentCheck ** 3;
 close(ratio, 0.5, 1e-6, 'tan x−sin x 的三阶主项');
 
-// Fourier：间断点均为左右极限平均 0；连续点随项数增加逼近目标。
+// Fourier：间断点均为左右极限平均 0；连续三角波一致收敛；连续点随项数增加逼近目标。
 for (const wave of ['square', 'sawtooth']) {
   close(fourierPartial(wave, 0, 31), 0, 0, `${wave} 在 0 的正弦级数`);
   close(fourierPartial(wave, Math.PI, 31), 0, 1e-12, `${wave} 在 π 的正弦级数（允许浮点误差）`);
@@ -97,6 +109,9 @@ for (const wave of ['square', 'sawtooth']) {
 close(fourierPartial('square', Math.PI / 2, 1), 4 / Math.PI, 1e-12, '方波首项');
 close(fourierPartial('square', Math.PI / 2, 1999), 1, 0.002, '方波连续点收敛');
 close(fourierPartial('sawtooth', Math.PI / 2, 2000), Math.PI / 2, 0.002, '锯齿波连续点收敛');
+close(fourierPartial('triangle', Math.PI / 2, 31), Math.PI / 2, 1e-12, '三角波在 π/2 精确对称点');
+close(fourierPartial('triangle', 0, 199), 0, 0.005, '三角波在尖角 0 收敛');
+close(fourierPartial('triangle', Math.PI, 199), Math.PI, 0.005, '三角波在端点 π 收敛');
 
 // Green 反例的参数方程独立复算：Pdx+Qdy=dt，因此单位圆正向积分为 2π。
 let integral = 0;
@@ -123,6 +138,15 @@ close(extra.vectorProjection(2, 120), -1, 1e-12, '反向投影');
 close(extra.sectorArea(2, Math.PI), 2*Math.PI, 1e-12, '半圆面积');
 close(extra.circulation(2, -1, false), -8*Math.PI, 1e-12, '顺时针环量');
 close(extra.circulation(2, 1, false), 8*Math.PI, 1e-12, '逆时针环量');
+close(extra.circulation(3, 1, true), 2*Math.PI, 1e-12, '奇点场环量与半径无关');
+close(extra.sequenceTermByModel('alternating', 2, 3), -2/3, 1e-12, '交错数列项符号');
+equal(extra.epsilonThresholdByModel('sqrt', 2, 0.25), 64, '1/√n 误差门槛平方增长');
+const logisticSeries = extra.eulerStepSeries('logistic', 1, 20);
+close(logisticSeries[20], extra.exactOdeByModel('logistic', 1, 1), 0.01, 'Logistic Euler 逼近精确解');
+const gaussianSeries = extra.eulerStepSeries('gaussian', 1, 40);
+close(gaussianSeries[40], extra.exactOdeByModel('gaussian', 1, 1), 0.015, '高斯衰减 Euler 逼近精确解');
+close(extra.vectorProjectionByModel('diagonal', 5, 0), 3, 1e-12, '向斜方向 (3/5,4/5) 投影');
+close(extra.polarRegionArea('annulus', 2, Math.PI), 0.75 * extra.sectorArea(2, Math.PI), 1e-12, '外半环占全扇形面积 75%');
 
 equal(isAnswerCorrect('0.5', '$\\frac12$'), true, '小数与 LaTeX 分数等价');
 equal(isAnswerCorrect('1/2', '\\frac{1}{2}'), true, '普通分数与 LaTeX 分数等价');
@@ -161,6 +185,27 @@ for (const card of knowledgeCards) {
     ...card.examTips, card.reference,
   ];
   for (const text of texts) scanInline(text, card.id);
+}
+
+// 内置题库：96 道覆盖全 12 章（每章 8 题，且全覆盖三档难度）的选择题，结构与行内 KaTeX 渲染全部校验。
+const builtinQuestions = createBuiltinQuestions();
+equal(builtinQuestions.length, 96, '内置题库应有 96 题');
+equal(new Set(builtinQuestions.map((q) => q.id)).size, 96, '内置题目 ID 唯一');
+for (const chapter of chapters) {
+  const chapterQuestions = builtinQuestions.filter((q) => q.chapterId === chapter.id);
+  equal(chapterQuestions.length, 8, `${chapter.title}应有 8 道内置题`);
+  for (const level of ['基础', '中等', '提高']) {
+    assert.ok(chapterQuestions.some((q) => q.difficulty === level), `${chapter.title}应覆盖“${level}”难度`);
+    checks += 1;
+  }
+}
+for (const q of builtinQuestions) {
+  assert.ok(q.title && q.stem && q.answer && q.explanation && q.hint, `${q.id} 缺少必要字段`);
+  equal(q.type, 'choice', `${q.id} 内置题应统一为选择题`);
+  assert.ok(q.options.length === 4 && /^[A-D]$/.test(q.answer), `${q.id} 选择题格式不正确`);
+  const qTexts = [q.title, q.stem, q.answer, q.explanation, q.hint, ...q.options];
+  for (const text of qTexts) scanInline(text, q.id);
+  checks += 1;
 }
 
 console.log(`MathDesk 数学与内容校验通过：${checks} 项断言。`);

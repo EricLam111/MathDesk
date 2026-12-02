@@ -51,7 +51,7 @@ export function PathLab({ onAddNote }: { onAddNote: (request: NoteRequest) => vo
   return (
     <section className="experiment">
       <header className="experiment-header">
-        <div><p>多元函数微分学 · 重极限</p><h2>换一条路径，结论还成立吗？</h2></div>
+        <div><p>多元函数微分学 · 重极限</p><h2>为什么换一条路靠近原点，极限就变了？</h2></div>
         <span className="experiment-tag">反例实验</span>
       </header>
       <div className="experiment-formula">
@@ -93,15 +93,15 @@ export function PathLab({ onAddNote }: { onAddNote: (request: NoteRequest) => vo
         </aside>
       </div>
       <div className="observation-grid">
-        <section><span>观察</span><h3>直线上的极限由 k 决定</h3><p>沿 y=kx，f(x,kx)=k/(1+k²)，它不随 x 改变。沿抛物线 y=kx²，极限却始终是 0。</p></section>
-        <section className="strict-conclusion"><span>严格结论</span><h3>原点的重极限不存在</h3><p>例如 k=0 时直线极限为 0，k=1 时为 1/2。两条路径已足以证伪；但检查再多条路径，也不能单独证明极限存在。</p></section>
+        <section><span>观察</span><h3>直线路径的极限直接取决于斜率 k</h3><p>沿直线 y=kx 靠近原点时，f(x,kx)=k/(1+k²) 是一个与 x 无关的常数；换用抛物线 y=kx² 时，极限却始终是 0。这说明不同走法看到的是不同的高度。</p></section>
+        <section className="strict-conclusion"><span>严格结论</span><h3>原点的重极限不存在</h3><p>只需对比 k=0（极限为 0）与 k=1（极限为 1/2），两条路径结果不同就足以证伪重极限；但反过来，试再多条路径极限相同也不能证明重极限存在。</p></section>
       </div>
-      <Notice tone="warning">原点两个偏导数都为 0，也不能挽救连续性：可微必连续，不连续必不可微。</Notice>
+      <Notice tone="warning">哪怕原点处的两个偏导数都存在且为 0，也无法挽救不连续的事实：可微必连续，不连续必不可微。</Notice>
       <button type="button" className="button button-outline experiment-note-button" onClick={() => onAddNote({
         title: '路径检验为何不能证明重极限？', chapterId: 'multivariable',
         question: '函数 xy/(x²+y²) 在原点的重极限是否存在？偏导存在能否推出可微？',
-        error: '只检查坐标轴或有限条路径，就断言原点重极限为 0。',
-        correction: '沿 y=kx 的极限为 k/(1+k²)，结果依赖 k，所以重极限不存在；函数不连续，因而不可微。',
+        error: '只沿着坐标轴或有限几条直线检验，就误以为原点重极限为 0。',
+        correction: '沿 y=kx 的极限为 k/(1+k²)，随 k 改变，因此重极限不存在；函数在原点不连续，从而不可微。',
         reference: '同济大学《高等数学》第九章“多元函数的基本概念”“全微分”',
       })}><Plus size={16} />把这个反例记入纠错本</button>
     </section>

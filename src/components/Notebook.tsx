@@ -4,6 +4,7 @@ import { chapters, chapterById } from '../data/chapters';
 import type { MasteryStatus, NotebookDraft, NotebookEntry, NotebookKind, NoteRequest } from '../types';
 import { exportEntries, loadEntries, parseImportedEntries, saveEntries } from '../lib/storage';
 import { Notice } from './Controls';
+import { RichText } from './RichText';
 
 interface NotebookProps {
   noteRequest: (NoteRequest & { requestId: number }) | null;
@@ -47,6 +48,14 @@ export function Notebook({ initialEntryId, onOpenQuestion, noteRequest, onReques
     setFormOpen(true);
     onRequestHandled();
   }, [noteRequest]);
+  useEffect(() => {
+    if (!formOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFormOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [formOpen]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -144,7 +153,11 @@ export function Notebook({ initialEntryId, onOpenQuestion, noteRequest, onReques
       <div className="notebook-toolbar">
         <div className="search-field notebook-search"><Search size={17} /><input aria-label="搜索纠错记录" placeholder="搜索题目、错解或正确依据" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
         <div className="filter-group"><Filter size={16} aria-hidden="true" />
-          <select aria-label="记录类型" value={kindFilter} onChange={(event) => setKindFilter(event.target.value as FilterKind)}><option value="all">全部类型</option><option value="mistake">普通错题</option><option value="ai">AI 纠错</option></select>
+          <div className="pill-group filter-pills" role="group" aria-label="记录类型筛选">
+            <button type="button" className={kindFilter === 'all' ? 'is-active' : ''} onClick={() => setKindFilter('all')}>全部</button>
+            <button type="button" className={kindFilter === 'mistake' ? 'is-active' : ''} onClick={() => setKindFilter('mistake')}>仅普通错题</button>
+            <button type="button" className={kindFilter === 'ai' ? 'is-active' : ''} onClick={() => setKindFilter('ai')}>仅 AI 纠错</button>
+          </div>
           <select aria-label="章节筛选" value={chapterFilter} onChange={(event) => setChapterFilter(event.target.value)}><option value="all">全部章节</option>{chapters.map((chapter) => <option key={chapter.id} value={chapter.id}>{chapter.shortTitle}</option>)}</select>
         </div>
       </div>
@@ -172,10 +185,10 @@ export function Notebook({ initialEntryId, onOpenQuestion, noteRequest, onReques
               <div className="entry-status-row"><span>复习状态</span><div className="status-buttons">{(['review', 'learning', 'mastered'] as MasteryStatus[]).map((status) => <button type="button" key={status} className={selected.status === status ? 'is-active' : ''} onClick={() => updateStatus(status)}>{status === 'mastered' && <CheckCircle2 size={14} />}{statusLabels[status]}</button>)}</div></div>
               <dl className="entry-fields">
                 {selected.questionId && <div><dt>关联原题</dt><dd><button type="button" className="question-source-link" onClick={() => onOpenQuestion(selected.questionId!)}>回到题库查看原题<ArrowUpRight size={15} /></button></dd></div>}
-                <div><dt>题目／问题</dt><dd>{selected.question}</dd></div>
-                <div className="error-field"><dt>{selected.kind === 'ai' ? 'AI 的错误内容' : '我的错误'}</dt><dd>{selected.error}</dd></div>
-                <div><dt>如何发现</dt><dd>{selected.discovery || '尚未补充发现过程。'}</dd></div>
-                <div className="correction-field"><dt>正确内容及依据</dt><dd>{selected.correction}</dd></div>
+                <div><dt>题目／问题</dt><dd><RichText text={selected.question} /></dd></div>
+                <div className="error-field"><dt>{selected.kind === 'ai' ? 'AI 的错误内容' : '我的错误'}</dt><dd><RichText text={selected.error} /></dd></div>
+                <div><dt>如何发现</dt><dd>{selected.discovery ? <RichText text={selected.discovery} /> : '尚未补充发现过程。'}</dd></div>
+                <div className="correction-field"><dt>正确内容及依据</dt><dd><RichText text={selected.correction} /></dd></div>
                 <div><dt>教材／参考章节</dt><dd>{selected.reference || '尚未补充参考章节。'}</dd></div>
                 {selected.kind === 'ai' && <><div><dt>模型／工具</dt><dd>{selected.model || '未填写'}</dd></div><div><dt>对话日期</dt><dd>{selected.conversationDate || '未填写'}</dd></div></>}
                 {selected.kind === 'ai' && <><div><dt>完整 Prompt</dt><dd className="pre-wrap">{selected.prompt}</dd></div><div><dt>AI 原始回答</dt><dd className="pre-wrap raw-response">{selected.rawResponse}</dd></div></>}
@@ -205,6 +218,14 @@ export function Notebook({ initialEntryId, onOpenQuestion, noteRequest, onReques
                 {draft.kind === 'ai' && <><label className="form-field"><span>模型／工具</span><input maxLength={100} value={draft.model ?? ''} onChange={(event) => updateDraft('model', event.target.value)} placeholder="例如：某大模型网页端" /></label><label className="form-field"><span>对话日期</span><input type="date" value={draft.conversationDate ?? ''} onChange={(event) => updateDraft('conversationDate', event.target.value)} /></label></>}
                 {draft.kind === 'ai' && <><label className="form-field full"><span>完整 Prompt *</span><textarea required rows={3} value={draft.prompt} onChange={(event) => updateDraft('prompt', event.target.value)} placeholder="粘贴你发给 AI 的完整提问内容" /></label><label className="form-field full"><span>AI 原始回答 *</span><textarea required rows={5} value={draft.rawResponse} onChange={(event) => updateDraft('rawResponse', event.target.value)} placeholder="直接粘贴 AI 的原始输出，不要事先改写或润色" /></label></>}
               </div>
+              {(draft.question.includes('$') || draft.error.includes('$') || draft.correction.includes('$')) && (
+                <section className="notebook-preview" aria-label="公式实时预览">
+                  <h4>公式实时预览</h4>
+                  {draft.question.trim() && <div><span>题目</span><p><RichText text={draft.question} /></p></div>}
+                  {draft.error.trim() && <div><span>错误</span><p><RichText text={draft.error} /></p></div>}
+                  {draft.correction.trim() && <div><span>正确</span><p><RichText text={draft.correction} /></p></div>}
+                </section>
+              )}
               <footer><button type="button" className="button button-quiet" onClick={() => setFormOpen(false)}>取消</button><button type="submit" className="button button-primary">{editingId ? '保存修改' : '保存记录'}</button></footer>
             </form>
           </section>

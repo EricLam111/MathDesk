@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlertTriangle, ArrowUpRight, BookOpen, Check, ChevronDown, FlaskConical, Lightbulb, Plus, Search } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { AlertTriangle, ArrowUp, ArrowUpRight, BookOpen, BookOpenCheck, Check, CheckCircle2, ChevronDown, FlaskConical, Lightbulb, Plus, Search } from 'lucide-react';
 import { chapters } from '../data/chapters';
 import { cardsByChapter, knowledgeCards } from '../data/knowledge';
 import type { KnowledgeCard, LabId, NoteRequest } from '../types';
@@ -9,6 +9,21 @@ import { RichText } from './RichText';
 interface KnowledgeProps {
   onAddNote: (request: NoteRequest) => void;
   onOpenLab: (lab: LabId) => void;
+  chapterTarget?: { chapterId: string; requestId: number } | null;
+  onOpenChapterQuestions?: (chapterId: string) => void;
+}
+
+const REVIEWED_STORAGE_KEY = 'mathdesk.knowledge.reviewed.v1';
+
+function loadReviewedIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(REVIEWED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 const labLinks: Record<string, LabId> = {
@@ -23,53 +38,102 @@ const labLinks: Record<string, LabId> = {
   'green-theorem': 'circulation',
   'multivariable-path': 'paths',
   'fourier-jump': 'fourier',
+  'maclaurin-expansion-ops': 'taylor',
+  'power-series-sum': 'taylor',
+  'integral-mvt-inequality': 'riemann',
+  'wallis-king-property': 'riemann',
+  'euler-cauchy-ode': 'euler',
+  'potential-function': 'circulation',
 };
 
-const HOVER_DWELL_MS = 2400;
-const HOVER_EXIT_MS = 280;
+const HOVER_DWELL_MS = 1000;
+const HOVER_EXIT_MS = 500;
+const WHEEL_COOLDOWN_MS = 220;
+const CLOSE_COOLDOWN_MS = 520;
+
+let lastDrawerCloseAt = 0;
 
 type HoverPhase = 'idle' | 'arming' | 'open' | 'closing';
 
-function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
+function KnowledgeArticle({ card, reviewed, onToggleReviewed, onAddNote, onOpenLab }: {
   card: KnowledgeCard;
+  reviewed: boolean;
+  onToggleReviewed: (cardId: string) => void;
   onAddNote: (request: NoteRequest) => void;
   onOpenLab: (lab: LabId) => void;
 }) {
   const lab = labLinks[card.id];
   const [pinned, setPinned] = useState(false);
   const [hoverPhase, setHoverPhase] = useState<HoverPhase>('idle');
+  const [closingDown, setClosingDown] = useState(false);
   const [dwellRun, setDwellRun] = useState(0);
   const dwellTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
+  const anchorRaf = useRef<number | null>(null);
   const lastWheelAt = useRef(0);
+  const phaseRef = useRef<HoverPhase>('idle');
+  phaseRef.current = hoverPhase;
   const open = pinned || hoverPhase === 'open';
   const arming = !pinned && hoverPhase === 'arming';
   const panelId = `detail-${card.id}`;
+
+  const stopAnchor = () => {
+    if (anchorRaf.current !== null) {
+      window.cancelAnimationFrame(anchorRaf.current);
+      anchorRaf.current = null;
+    }
+  };
 
   const clearTimers = () => {
     if (dwellTimer.current !== null) window.clearTimeout(dwellTimer.current);
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
     dwellTimer.current = null;
     closeTimer.current = null;
+    stopAnchor();
   };
 
   useEffect(() => clearTimers, []);
 
   useEffect(() => {
-    const cancelArmingOnWheel = () => {
+    const handleWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) < 2 && Math.abs(event.deltaX) < 2) return;
       lastWheelAt.current = performance.now();
-      if (dwellTimer.current === null) return;
-      clearTimers();
-      setHoverPhase('idle');
+      stopAnchor();
     };
-    window.addEventListener('wheel', cancelArmingOnWheel, { passive: true });
-    return () => window.removeEventListener('wheel', cancelArmingOnWheel);
+    window.addEventListener('wheel', handleWheel, { passive: true });
+    return () => window.removeEventListener('wheel', handleWheel);
   }, []);
 
+  const anchorNextCardDuringClose = (articleEl: HTMLElement) => {
+    const nextEl = articleEl.nextElementSibling;
+    if (!(nextEl instanceof HTMLElement) || window.scrollY <= 0) return false;
+    const anchorTop = nextEl.getBoundingClientRect().top;
+    const startAt = performance.now();
+    const step = () => {
+      const delta = nextEl.getBoundingClientRect().top - anchorTop;
+      if (Math.abs(delta) > 0.25) {
+        window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: 'instant' });
+      }
+      if (performance.now() - startAt <= HOVER_EXIT_MS + 60) {
+        anchorRaf.current = window.requestAnimationFrame(step);
+      } else {
+        anchorRaf.current = null;
+      }
+    };
+    anchorRaf.current = window.requestAnimationFrame(step);
+    return true;
+  };
 
-  const handleMouseEnter = () => {
-    if (pinned || performance.now() - lastWheelAt.current < 350 || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  const startArming = () => {
+    const now = performance.now();
+    if (
+      pinned
+      || now - lastWheelAt.current < WHEEL_COOLDOWN_MS
+      || now - lastDrawerCloseAt < CLOSE_COOLDOWN_MS
+      || !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    ) return;
     clearTimers();
+    setClosingDown(false);
     setDwellRun((value) => value + 1);
     setHoverPhase('arming');
     dwellTimer.current = window.setTimeout(() => {
@@ -78,18 +142,43 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
     }, HOVER_DWELL_MS);
   };
 
-  const handleMouseLeave = () => {
+  const handleMouseEnter = () => {
+    if (phaseRef.current === 'open' || phaseRef.current === 'arming') return;
+    startArming();
+  };
+
+  const handleMouseMove = () => {
+    if (phaseRef.current !== 'idle') return;
+    startArming();
+  };
+
+  const handleMouseLeave = (event: MouseEvent<HTMLElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
     if (pinned) return;
+    const wasOpen = phaseRef.current === 'open';
+    const rect = event.currentTarget.getBoundingClientRect();
+    const leavingDownward = wasOpen && event.clientY >= rect.bottom - 6;
     clearTimers();
+    if (leavingDownward) {
+      const anchored = anchorNextCardDuringClose(event.currentTarget);
+      setClosingDown(anchored);
+      if (!anchored) lastDrawerCloseAt = performance.now();
+    } else {
+      setClosingDown(false);
+      if (wasOpen) lastDrawerCloseAt = performance.now();
+    }
     setHoverPhase((phase) => phase === 'idle' ? 'idle' : 'closing');
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null;
+      stopAnchor();
+      setClosingDown(false);
       setHoverPhase('idle');
     }, HOVER_EXIT_MS);
   };
 
   const togglePinned = () => {
     clearTimers();
+    setClosingDown(false);
     setHoverPhase('idle');
     setPinned((value) => !value);
   };
@@ -100,35 +189,47 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
       id={`card-${card.id}`}
       tabIndex={-1}
       onMouseEnter={handleMouseEnter}
+      onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
     >
       <header className="article-heading">
         <span className={`kind-badge kind-${card.kind}`}>{card.kind}</span>
         <h3>{card.title}</h3>
-        <button
-          type="button"
-          className={`detail-toggle${arming ? ' is-arming' : ''}`}
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={togglePinned}
-        >
-          {arming ? (
-            <>
-              <span className="dwell-ring" key={dwellRun} aria-hidden="true">
-                <svg viewBox="0 0 20 20" focusable="false">
-                  <circle className="dwell-ring-track" cx="10" cy="10" r="8" />
-                  <circle className="dwell-ring-progress" cx="10" cy="10" r="8" pathLength={1} />
-                </svg>
-              </span>
-              <span className="dwell-fallback-label">展开细节</span>
-            </>
-          ) : (
-            <>
-              <span>{pinned ? '收起细节' : open ? '已展开' : '展开细节'}</span>
-              <ChevronDown className="detail-chevron" size={16} aria-hidden="true" />
-            </>
-          )}
-        </button>
+        <div className="article-heading-actions">
+          <button
+            type="button"
+            className={`review-check${reviewed ? ' is-reviewed' : ''}`}
+            aria-pressed={reviewed}
+            onClick={() => onToggleReviewed(card.id)}
+          >
+            <CheckCircle2 size={14} aria-hidden="true" />
+            <span>{reviewed ? '已复习' : '标记复习'}</span>
+          </button>
+          <button
+            type="button"
+            className={`detail-toggle${arming ? ' is-arming' : ''}`}
+            aria-expanded={open}
+            aria-controls={panelId}
+            onClick={togglePinned}
+          >
+            {arming ? (
+              <>
+                <span className="dwell-ring" key={dwellRun} aria-hidden="true">
+                  <svg viewBox="0 0 20 20" focusable="false">
+                    <circle className="dwell-ring-track" cx="10" cy="10" r="8" />
+                    <circle className="dwell-ring-progress" cx="10" cy="10" r="8" pathLength={1} />
+                  </svg>
+                </span>
+                <span className="dwell-fallback-label">展开细节</span>
+              </>
+            ) : (
+              <>
+                <span>{pinned ? '收起细节' : open ? '已展开' : '展开细节'}</span>
+                <ChevronDown className="detail-chevron" size={16} aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </div>
       </header>
       <div className="formula-sheet">
         <MathTex tex={card.formula} display />
@@ -160,10 +261,10 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
         <div><strong>高频易错点</strong><p><RichText text={card.pitfall} /></p></div>
       </div>
 
-      <div className={`detail-drawer ${open ? 'is-open' : ''}`} id={panelId} aria-hidden={!open}>
+      <div className={`detail-drawer ${open ? 'is-open' : ''}${closingDown ? ' is-closing-down' : ''}`} id={panelId} aria-hidden={!open}>
         <div className="detail-drawer-inner">
           <div className="detail-panel">
-            <p className="detail-hint">小提示：指针停留 2.4 秒会自动展开细节，移开后收起；点击右上角按钮可固定阅读。</p>
+            <p className="detail-hint">小提示：指针停留 1 秒会自动展开细节，移开后收起；点击右上角按钮可固定阅读。</p>
             <div className="detail-blocks">
               {card.deepDive.map((block) => (
                 <section key={block.heading} className="detail-block">
@@ -230,11 +331,64 @@ function KnowledgeArticle({ card, onAddNote, onOpenLab }: {
   );
 }
 
-export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
+export function Knowledge({ onAddNote, onOpenLab, chapterTarget, onOpenChapterQuestions }: KnowledgeProps) {
   const [chapterId, setChapterId] = useState('limits');
   const [query, setQuery] = useState('');
   const [targetCard, setTargetCard] = useState<string | null>(null);
   const [previewChapter, setPreviewChapter] = useState<string | null>(null);
+  const [reviewedIds, setReviewedIds] = useState<string[]>(loadReviewedIds);
+  const [showBackTop, setShowBackTop] = useState(false);
+  const layoutRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(REVIEWED_STORAGE_KEY, JSON.stringify(reviewedIds));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [reviewedIds]);
+
+  useEffect(() => {
+    if (!chapterTarget) return;
+    setChapterId(chapterTarget.chapterId);
+    setQuery('');
+  }, [chapterTarget]);
+
+  useEffect(() => {
+    const onScroll = () => setShowBackTop(window.scrollY > 420);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const toggleReviewed = (cardId: string) => {
+    setReviewedIds((current) => current.includes(cardId) ? current.filter((id) => id !== cardId) : [...current, cardId]);
+  };
+
+  const scrollToCard = (cardId: string) => {
+    const element = document.getElementById(`card-${cardId}`);
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  };
+
+  const handleSelectChapter = (nextChapterId: string) => {
+    setChapterId(nextChapterId);
+    window.requestAnimationFrame(() => {
+      const layoutEl = layoutRef.current;
+      if (!layoutEl) return;
+      const targetTop = Math.max(0, layoutEl.getBoundingClientRect().top + window.scrollY - 18);
+      if (window.scrollY > targetTop) {
+        window.scrollTo({
+          top: targetTop,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        });
+      }
+    });
+  };
   useEffect(() => {
     if (!targetCard) return;
     const target = document.getElementById(`card-${targetCard}`);
@@ -302,7 +456,7 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
           })}
         </section>
       ) : (
-        <div className="knowledge-layout">
+        <div className="knowledge-layout" ref={layoutRef}>
           <nav className="chapter-index" aria-label="知识章节" onMouseLeave={() => setPreviewChapter(null)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreviewChapter(null); }}>
             {chapters.map((item) => {
               const isPreview = previewChapter === item.id;
@@ -313,7 +467,7 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
                     className={item.id === chapter.id ? 'is-active' : ''}
                     aria-current={item.id === chapter.id ? 'page' : undefined}
                     aria-expanded={isPreview}
-                    onClick={() => setChapterId(item.id)}
+                    onClick={() => handleSelectChapter(item.id)}
                     onMouseEnter={() => setPreviewChapter(item.id)}
                     onFocus={() => setPreviewChapter(item.id)}
                     style={{ '--chapter-color': item.color } as CSSProperties}
@@ -337,7 +491,19 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
             <header className="chapter-header" style={{ '--chapter-color': chapter.color } as CSSProperties}>
               <div className="chapter-number">{String(chapter.order).padStart(2, '0')}</div>
               <div>
-                <p>{chapter.subtitle}</p>
+                <div className="chapter-header-top">
+                  <p>{chapter.subtitle}</p>
+                  <div className="chapter-header-actions">
+                    <span className="chapter-reviewed-count">
+                      已复习 {cards.filter((card) => reviewedIds.includes(card.id)).length} / {cards.length}
+                    </span>
+                    {onOpenChapterQuestions && (
+                      <button type="button" className="button button-quiet chapter-practice-btn" onClick={() => onOpenChapterQuestions(chapter.id)}>
+                        <BookOpenCheck size={15} />去本章刷题
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <h2>{chapter.title}</h2>
                 <p className="chapter-summary">{chapter.summary}</p>
               </div>
@@ -346,11 +512,45 @@ export function Knowledge({ onAddNote, onOpenLab }: KnowledgeProps) {
               <strong>带着问题读本章</strong>
               <ol>{chapter.questions.map((question) => <li key={question}>{question}</li>)}</ol>
             </div>
+            <nav className="chapter-quick-jump" aria-label="本章知识点直达">
+              <span>快速定位</span>
+              <div>
+                {cards.map((card, index) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className={reviewedIds.includes(card.id) ? 'is-reviewed' : ''}
+                    onClick={() => scrollToCard(card.id)}
+                  >
+                    <span>{index + 1}.</span>
+                    {card.title}
+                  </button>
+                ))}
+              </div>
+            </nav>
             {cards.map((card) => (
-              <KnowledgeArticle key={card.id} card={card} onAddNote={onAddNote} onOpenLab={onOpenLab} />
+              <KnowledgeArticle
+                key={card.id}
+                card={card}
+                reviewed={reviewedIds.includes(card.id)}
+                onToggleReviewed={toggleReviewed}
+                onAddNote={onAddNote}
+                onOpenLab={onOpenLab}
+              />
             ))}
           </div>
         </div>
+      )}
+      {showBackTop && (
+        <button
+          type="button"
+          className="back-to-top"
+          aria-label="回到顶部"
+          onClick={() => window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })}
+        >
+          <ArrowUp size={16} />
+          <span>回到顶部</span>
+        </button>
       )}
     </div>
   );
