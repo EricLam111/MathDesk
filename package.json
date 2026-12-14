@@ -1,0 +1,76 @@
+{
+  "name": "mathdesk",
+  "description": "Offline Higher Mathematics learning workbench (C4) with Overseas University Earth Hub, 96-Card Overseas Intuition Guides, 2D/3D Concept Stages, GeoDraw, Interactive Labs, Hybrid Local-First AI Tutor, Question Bank, Mistake Notebook, and Daily Quest.",
+  "private": true,
+  "version": "2.0.0",
+  "author": "EricLam111",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "build:exe": "npm run build && electron-builder --win nsis",
+    "desktop": "npm run build && electron .",
+    "desktop:run": "electron .",
+    "desktop:hidden": "electron . --hidden",
+    "preview": "vite preview --host 127.0.0.1",
+    "verify:math": "node scripts/verify-math.mjs",
+    "verify:release": "python scripts/verify-release.py",
+    "verify:questions": "python scripts/verify-questions.py"
+  },
+  "build": {
+    "appId": "com.ericlam.mathdesk",
+    "productName": "MathDesk",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "dist/index.html",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "MathDesk-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MathDesk",
+      "perMachine": false,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "katex": "^0.19.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.7",
+    "@types/react": "^19.1.10",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.9.2",
+    "vite": "^7.1.2",
+    "vite-plugin-singlefile": "^2.3.0"
+  }
+}
