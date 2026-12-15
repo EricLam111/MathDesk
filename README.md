@@ -34,8 +34,8 @@
 
 无需联网，支持三种打开方式：
 
-1. **最快捷（单文件离线浏览器版）**：直接双击根目录的 [MathDesk_双击直接打开.html](file:///d:/Documents/Learning%20Bank/MathDesk_双击直接打开.html) 或 [dist/index.html](file:///d:/Documents/Learning%20Bank/dist/index.html)。
-2. **桌面端（Electron）**：直接双击 [启动MathDesk桌面版.bat](file:///d:/Documents/Learning%20Bank/启动MathDesk桌面版.bat)，或运行 `npm run desktop:run`。
+1. **最快捷（单文件离线浏览器版）**：直接双击根目录的 [MathDesk_双击直接打开.html](./MathDesk_双击直接打开.html) 或 [dist/index.html](./dist/index.html)。
+2. **桌面端（Electron）**：直接双击 [启动MathDesk桌面版.bat](./启动MathDesk桌面版.bat)，或运行 `npm run desktop:run`。
 3. **开发者模式**：
 
 ```powershell
