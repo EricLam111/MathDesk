@@ -22,6 +22,11 @@ import {
   simpsonIntegral,
 } from '../src/lib/exprEngine.ts';
 import { generateOfflineTutorReply, retrieveMathContext } from '../src/lib/aiTutor.ts';
+import {
+  analyzeAndRewriteQuery,
+  getBuiltinCorpusChunks,
+  tokenizeMathQuery,
+} from '../src/lib/ragEngine.ts';
 
 let checks = 0;
 const close = (actual, expected, tolerance = 1e-10, message = '') => {
@@ -281,5 +286,80 @@ for (const query of ['洛必达法则什么时候失效', '多元极限路径反
 const scopedCtx = retrieveMathContext('Fourier 间断点', undefined, ['limits']);
 assert.ok(scopedCtx.cards.length >= 1 && scopedCtx.cards.every((c) => c.chapterId === 'limits'), '限定 limits 时离线检索只能返回第1章知识卡');
 checks += 1;
+
+// 8. RAG 2.0 细粒度分块、数学分词、意图识别、多轮改写、低置信度拒答、个人错题预警与条件自检校验
+const allRagChunks = getBuiltinCorpusChunks();
+assert.ok(allRagChunks.length >= 600, 'RAG 2.0 细粒度语料分块数量应 >= 600');
+for (const kind of ['formula', 'condition', 'pitfall', 'mechanism', 'example', 'overseas', 'pedagogy', 'question']) {
+  assert.ok(allRagChunks.some((c) => c.kind === kind), `RAG 2.0 语料必须包含类型: ${kind}`);
+  checks += 1;
+}
+for (const ch of chapters) {
+  assert.ok(allRagChunks.some((c) => c.chapterId === ch.id), `RAG 2.0 语料必须覆盖章节: ${ch.id}`);
+  checks += 1;
+}
+
+const mathTokens = tokenizeMathQuery('用 \\varepsilon-N 定义证明 \\lim 怎么判断');
+assert.ok(mathTokens.includes('epsilon') && mathTokens.includes('极限'), 'LaTeX 公式感知分词应归一化 epsilon 与极限');
+assert.ok(!mathTokens.includes('怎么'), '应过滤通用疑问停用词 bigram');
+checks += 2;
+
+equal(analyzeAndRewriteQuery('使用洛必达法则需要满足哪些条件？').intent, 'condition', '条件意图识别');
+equal(analyzeAndRewriteQuery('等价无穷小替换有什么常见反例和陷阱？').intent, 'pitfall', '反例意图识别');
+equal(analyzeAndRewriteQuery('请给一道夹逼准则的分步例题').intent, 'example', '例题意图识别');
+equal(analyzeAndRewriteQuery('怎样用海外名校直觉理解全微分？').intent, 'intuition', '直觉意图识别');
+
+const rewritten = analyzeAndRewriteQuery('再举个反例', [
+  {
+    id: 'a1',
+    role: 'assistant',
+    content: '关于导数与可微的关系',
+    createdAt: new Date().toISOString(),
+    mode: 'offline',
+    references: [{ cardId: 'continuous-vs-differentiable', title: '连续与可导的关系', chapterId: 'derivative' }],
+  },
+]);
+assert.ok(rewritten.rewrittenQuery.includes('连续与可导的关系'), '多轮追问应自动补全指代主题');
+checks += 1;
+
+// MIT 第1章下问第12章 Fourier 级数：必须触发低置信度拒答，且提示东京大学第12章
+const abstainedReply = generateOfflineTutorReply('Fourier 级数在间断点收敛到哪？', 'limits', ['limits']);
+equal(abstainedReply.ragTrace.abstained, true, 'MIT 第1章问 Fourier 级数应触发低置信度拒答');
+equal(abstainedReply.ragTrace.verification.status, 'abstained', '核验状态应为 abstained');
+equal(abstainedReply.ragTrace.verification.suggestedChapterId, 'series', '应推荐第12章 series');
+assert.ok(abstainedReply.ragTrace.verification.suggestedUniversity?.includes('UTokyo'), '应提示归属东京大学');
+equal(abstainedReply.references.length, 0, '拒答时不应输出跨章参考链接');
+checks += 1;
+
+// MIT 第1章内提问：正常召回 + [E1] 引用 + 条件自检通过 + 个人错题预警
+const inScopeReply = generateOfflineTutorReply(
+  '等价无穷小为什么在加减法里不能直接替换？',
+  'limits',
+  ['limits'],
+  [
+    {
+      id: 'm-limit-1',
+      kind: 'mistake',
+      title: '加减法误用等价无穷小替换',
+      chapterId: 'limits',
+      question: '求 (tan x - sin x)/x^3 极限时直接将 tan x 和 sin x 替换为 x',
+      error: '在减法中直接替换导致主项抵消为 0',
+      discovery: '改用 Taylor 展开到 x^3 项后发现真实极限为 1/2',
+      correction: '加减法中分子分母出现抵消时必须展开到更高阶无穷小',
+      reference: '同济第1章',
+      prompt: '',
+      rawResponse: '',
+      status: 'review',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+);
+equal(inScopeReply.ragTrace.abstained, false, 'MIT 章内提问不应拒答');
+assert.ok(inScopeReply.ragTrace.chunks.length >= 1 && inScopeReply.ragTrace.chunks[0].label === 'E1', '应生成 E1 证据块');
+assert.ok(inScopeReply.content.includes('[E1]'), '离线合成回复应包含 [E1] 引用标注');
+assert.ok(inScopeReply.ragTrace.mistakeAlertCount >= 1 && inScopeReply.content.includes('历史错题预警'), '应触发个人错题预警');
+assert.notEqual(inScopeReply.ragTrace.verification.status, 'caution', '内置合规离线回复应通过条件覆盖自检');
+checks += 4;
 
 console.log(`MathDesk（C4 纯高等数学工作台）全量校验通过：${checks} 项断言。`);

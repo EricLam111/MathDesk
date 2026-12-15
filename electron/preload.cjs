@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('mathDeskDesktop', {
   },
   pingLocalAi: (config) => ipcRenderer.invoke('ai:ping', config),
   chatLocalAi: (payload) => ipcRenderer.invoke('ai:chat', payload),
+  embedLocalAi: (payload) => ipcRenderer.invoke('ai:embed', payload),
   setDrawerExpanded: (expanded) => ipcRenderer.invoke('drawer:setExpanded', expanded),
   openMainWindow: (view) => ipcRenderer.invoke('app:openMain', view),
   toggleDrawer: () => ipcRenderer.invoke('drawer:toggle'),

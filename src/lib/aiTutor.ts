@@ -1,20 +1,39 @@
-import type { AiChatMessage, AiTutorConfig, KnowledgeCard, QuestionEntry } from '../types';
-import { chapterById } from '../data/chapters.ts';
+import type {
+  AiChatMessage,
+  AiTutorConfig,
+  KnowledgeCard,
+  NotebookEntry,
+  QuestionEntry,
+  RagEvidenceChunk,
+  RagTrace,
+} from '../types';
 import { knowledgeCards } from '../data/knowledge.ts';
-import { overseasCardGuides } from '../data/overseasCardGuides.ts';
 import { createBuiltinQuestions } from '../data/questions.ts';
-import { pedagogyByChapter } from '../data/universityPedagogy.ts';
+import {
+  analyzeAndRewriteQuery,
+  buildChapterCorpusChunks,
+  detectOutOfScopeAbstention,
+  rankEvidenceChunks,
+  synthesizeOfflineRag2Reply,
+  verifyAnswerGroundedness,
+  type CorpusChunk,
+} from './ragEngine.ts';
+
+const cardById = new Map<string, KnowledgeCard>(knowledgeCards.map((c) => [c.id, c]));
 
 const CONFIG_KEY = 'mathdesk.ai.config.v1';
 const HISTORY_KEY = 'mathdesk.ai.history.v1';
+const EMBEDDING_CACHE_PREFIX = 'mathdesk.ai.emb.v1';
 
 export function defaultAiTutorConfig(): AiTutorConfig {
   return {
     mode: 'offline',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:7b',
+    embeddingModel: '',
     apiKey: '',
     temperature: 0.3,
+    enableDeepVerify: false,
   };
 }
 
@@ -28,8 +47,10 @@ export function loadAiTutorConfig(): AiTutorConfig {
       mode: parsed.mode === 'local-llm' ? 'local-llm' : 'offline',
       baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl.trim() : base.baseUrl,
       model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : base.model,
+      embeddingModel: typeof parsed.embeddingModel === 'string' ? parsed.embeddingModel.trim() : '',
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       temperature: typeof parsed.temperature === 'number' && parsed.temperature >= 0 && parsed.temperature <= 1.5 ? parsed.temperature : base.temperature,
+      enableDeepVerify: Boolean(parsed.enableDeepVerify),
     };
   } catch {
     return base;
@@ -63,48 +84,6 @@ export function saveAiChatHistory(messages: AiChatMessage[], storageKey = HISTOR
   }
 }
 
-const KEY_SYNONYMS: [string, string[]][] = [
-  ['洛必达', ['lhopital', 'l\'hopital', '0/0', '未定式', '失效']],
-  ['等价无穷小', ['无穷小', '替换', 'tanx-sinx', '加减']],
-  ['极限', ['epsilon', '夹逼', '单调有界', '间断点', '连续']],
-  ['可微', ['全微分', '偏导', '方向导数', '梯度', '切平面']],
-  ['路径', ['多元极限', 'xy/(x^2+y^2)', '反例', '重极限', '累次极限']],
-  ['taylor', ['泰勒', 'maclaurin', '麦克劳林', '余项', 'peano', 'lagrange']],
-  ['中值定理', ['rolle', '罗尔', 'lagrange', '拉格朗日', 'cauchy', '柯西']],
-  ['导数', ['可导', '尖点', '|x|', '切线', 'leibniz', '参数方程']],
-  ['积分', ['riemann', '黎曼', '牛顿', '莱布尼茨', '变上限', '反常', '瑕点', '主值']],
-  ['微元', ['旋转体', '柱壳', '弧长', '做功']],
-  ['微分方程', ['ode', '特征根', '共振', '分离变量', '积分因子', 'euler']],
-  ['几何', ['向量', '数量积', '向量积', '投影', '平面', '柱面', '线面角']],
-  ['重积分', ['fubini', '换序', '极坐标', 'jacobian', '球坐标', '柱坐标']],
-  ['场积分', ['green', '格林', 'gauss', '高斯', 'stokes', '斯托克斯', '旋度', '散度', '环量', '通量', '奇点']],
-  ['级数', ['收敛半径', '端点', '调和级数', 'fourier', '傅里叶', '一致收敛', 'gibbs', '间断点']],
-];
-
-function extractTokens(query: string): string[] {
-  const lower = query.toLowerCase();
-  const tokens = new Set<string>();
-
-  for (const word of lower.split(/[\s,，。？！?!、；;：:()（）【】[\]]+/)) {
-    const clean = word.trim();
-    if (clean.length >= 2) tokens.add(clean);
-  }
-
-  // Add Chinese character bigrams so unspaced queries match accurately.
-  const hanOnly = lower.replace(/[^\u4e00-\u9fff]/g, '');
-  for (let i = 0; i < hanOnly.length - 1; i += 1) {
-    tokens.add(hanOnly.slice(i, i + 2));
-  }
-
-  for (const [anchor, alts] of KEY_SYNONYMS) {
-    if (lower.includes(anchor) || alts.some((a) => lower.includes(a))) {
-      tokens.add(anchor);
-      for (const a of alts) tokens.add(a);
-    }
-  }
-  return Array.from(tokens);
-}
-
 let cachedQuestions: QuestionEntry[] | null = null;
 function getQuestions(): QuestionEntry[] {
   if (!cachedQuestions) cachedQuestions = createBuiltinQuestions();
@@ -122,62 +101,43 @@ export function retrieveMathContext(
   chapterHint?: string,
   allowedChapterIds?: string[],
 ): RetrievedMathContext {
-  const tokens = extractTokens(query);
-  const allowedSet = allowedChapterIds && allowedChapterIds.length > 0 ? new Set(allowedChapterIds) : null;
-  const candidateCards = allowedSet
-    ? knowledgeCards.filter((card) => allowedSet.has(card.chapterId))
-    : knowledgeCards;
-  const candidateQuestions = allowedSet
-    ? getQuestions().filter((q) => allowedSet.has(q.chapterId))
-    : getQuestions();
-  const effectiveHint = chapterHint && (!allowedSet || allowedSet.has(chapterHint))
-    ? chapterHint
-    : allowedChapterIds?.[0];
-
-  const scoredCards = candidateCards.map((card) => {
-    const haystack = [
-      card.title,
-      card.statement,
-      card.intuition,
-      card.explanation,
-      card.pitfall,
-      ...card.conditions,
-      ...card.subtopics,
-      ...card.related,
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    let score = effectiveHint && card.chapterId === effectiveHint ? 4 : 0;
-    for (const tok of tokens) {
-      if (card.title.toLowerCase().includes(tok)) score += 6;
-      else if (haystack.includes(tok)) score += 2;
-    }
-    return { card, score };
+  const analyzed = analyzeAndRewriteQuery(query);
+  const chunks = buildChapterCorpusChunks(allowedChapterIds);
+  const ranked = rankEvidenceChunks({
+    rewrittenQuery: analyzed.rewrittenQuery,
+    intent: analyzed.intent,
+    chunks,
+    chapterHint,
+    topK: 5,
   });
 
-  scoredCards.sort((a, b) => b.score - a.score);
-  const topCards = scoredCards.filter((s) => s.score > 0).slice(0, 3).map((s) => s.card);
-  const fallbackCards = topCards.length > 0
-    ? topCards
-    : (effectiveHint ? candidateCards.filter((c) => c.chapterId === effectiveHint).slice(0, 3) : candidateCards.slice(0, 3));
-
-  const scoredQuestions = candidateQuestions.map((q) => {
-    const haystack = `${q.title} ${q.topic} ${q.stem} ${q.explanation}`.toLowerCase();
-    let score = effectiveHint && q.chapterId === effectiveHint ? 3 : 0;
-    for (const tok of tokens) {
-      if (q.title.toLowerCase().includes(tok)) score += 5;
-      else if (haystack.includes(tok)) score += 2;
+  const cardSet = new Map<string, KnowledgeCard>();
+  const qIds = new Set<string>();
+  for (const ch of ranked.chunks) {
+    if (ch.cardId) {
+      const card = cardById.get(ch.cardId);
+      if (card && !cardSet.has(card.id)) cardSet.set(card.id, card);
     }
-    return { q, score };
-  });
-  scoredQuestions.sort((a, b) => b.score - a.score);
-  const topQuestions = scoredQuestions.filter((s) => s.score > 0).slice(0, 2).map((s) => s.q);
+    if (ch.kind === 'question') qIds.add(ch.sourceId);
+  }
 
-  const primaryChapterId = fallbackCards[0]?.chapterId ?? effectiveHint ?? 'limits';
+  const cards = Array.from(cardSet.values()).slice(0, 3);
+  if (cards.length === 0) {
+    const allowedSet = allowedChapterIds && allowedChapterIds.length > 0 ? new Set(allowedChapterIds) : null;
+    for (const c of knowledgeCards) {
+      if (!allowedSet || allowedSet.has(c.chapterId)) {
+        if (!chapterHint || c.chapterId === chapterHint) cards.push(c);
+      }
+      if (cards.length >= 3) break;
+    }
+  }
+
+  const questions = getQuestions().filter((q) => qIds.has(q.id)).slice(0, 2);
+  const primaryChapterId = cards[0]?.chapterId ?? chapterHint ?? allowedChapterIds?.[0] ?? 'limits';
+
   return {
-    cards: fallbackCards,
-    questions: topQuestions,
+    cards,
+    questions,
     chapterId: primaryChapterId,
   };
 }
@@ -186,63 +146,42 @@ export function generateOfflineTutorReply(
   query: string,
   chapterHint?: string,
   allowedChapterIds?: string[],
+  userMistakes: NotebookEntry[] = [],
+  recentHistory: AiChatMessage[] = [],
 ): {
   content: string;
   chapterId: string;
   references: { cardId: string; title: string; chapterId: string }[];
+  ragTrace: RagTrace;
 } {
-  const ctx = retrieveMathContext(query, chapterHint, allowedChapterIds);
-  const mainCard = ctx.cards[0];
-  const chapter = chapterById.get(ctx.chapterId);
-  const pedagogy = pedagogyByChapter[ctx.chapterId];
+  const analyzed = analyzeAndRewriteQuery(query, recentHistory);
+  const chunks = buildChapterCorpusChunks(allowedChapterIds, userMistakes);
+  const ranked = rankEvidenceChunks({
+    rewrittenQuery: analyzed.rewrittenQuery,
+    intent: analyzed.intent,
+    chunks,
+    chapterHint,
+    topK: 5,
+  });
+  const abstention = detectOutOfScopeAbstention({
+    rewrittenQuery: analyzed.rewrittenQuery,
+    allowedChapterIds,
+    inScopeBestBm25: ranked.inScopeBestBm25,
+  });
 
-  const lines: string[] = [];
-  if (mainCard) {
-    lines.push(`【离线知识引擎解析 · ${chapter?.title ?? '高等数学'}】`);
-    lines.push(`核心定位：**${mainCard.title}**（${mainCard.kind}）`);
-    lines.push(`核心公式：$$${mainCard.formula}$$`);
-    lines.push(`一句话直觉：${mainCard.intuition}`);
-    lines.push('');
-    lines.push('使用前必查条件：');
-    mainCard.conditions.forEach((cond, idx) => {
-      lines.push(`${idx + 1}. ${cond}`);
-    });
-    lines.push('');
-    lines.push(`高频易错与反例警示：${mainCard.pitfall}`);
-    const guide = overseasCardGuides[mainCard.id];
-    if (guide) {
-      lines.push('');
-      lines.push(`海外名校直觉（${guide.course} · ${guide.englishTerm}）：${guide.analogy}`);
-    }
-  }
-
-  if (pedagogy) {
-    lines.push('');
-    lines.push(`${pedagogy.university} 教法提示：${pedagogy.tagline}`);
-  }
-
-  if (ctx.cards.length > 1) {
-    lines.push('');
-    lines.push('关联知识卡延伸：');
-    for (const extra of ctx.cards.slice(1)) {
-      lines.push(`- ${extra.title}：${extra.intuition}`);
-    }
-  }
-
-  if (ctx.questions.length > 0) {
-    const q = ctx.questions[0];
-    lines.push('');
-    lines.push(`建议同步自测题「${q.title}」：${q.hint}`);
-  }
-
-  lines.push('');
-  lines.push('提示：如果你发现以上推导或任何大模型回答存在条件遗漏/计算错误，可点击下方「发现 AI 出错 → 一键记入纠错本」记录到 C4 附录二。');
-
-  return {
-    content: lines.join('\n'),
-    chapterId: ctx.chapterId,
-    references: ctx.cards.map((c) => ({ cardId: c.id, title: c.title, chapterId: c.chapterId })),
-  };
+  return synthesizeOfflineRag2Reply({
+    originalQuery: analyzed.originalQuery,
+    rewrittenQuery: analyzed.rewrittenQuery,
+    intent: analyzed.intent,
+    intentLabel: analyzed.intentLabel,
+    retrievalMode: ranked.retrievalMode,
+    chunks: abstention.abstained ? [] : ranked.chunks,
+    abstained: abstention.abstained,
+    suggestedChapterId: abstention.suggestedChapterId,
+    suggestedUniversity: abstention.suggestedUniversity,
+    allowedChapterIds,
+    mistakeAlertCount: abstention.abstained ? 0 : ranked.mistakeAlertCount,
+  });
 }
 
 export async function pingLocalLlm(config: AiTutorConfig): Promise<{ ok: boolean; models: string[]; error?: string }> {
@@ -270,46 +209,101 @@ export async function pingLocalLlm(config: AiTutorConfig): Promise<{ ok: boolean
   }
 }
 
-export async function sendLocalLlmChat(
+export async function fetchLocalEmbeddings(
   config: AiTutorConfig,
-  history: AiChatMessage[],
-  userPrompt: string,
-  ragCards: KnowledgeCard[],
+  input: string[],
+): Promise<number[][] | null> {
+  const model = config.embeddingModel.trim();
+  if (!model || input.length === 0) return null;
+
+  if (window.mathDeskDesktop?.embedLocalAi) {
+    const res = await window.mathDeskDesktop.embedLocalAi({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model,
+      input,
+    });
+    return res.ok && Array.isArray(res.embeddings) ? res.embeddings : null;
+  }
+
+  const baseUrl = config.baseUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(baseUrl)) return null;
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (config.apiKey.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+    const res = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, input }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { data?: { index?: number; embedding?: number[] }[] };
+    const rows = Array.isArray(data?.data) ? [...data.data] : [];
+    rows.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    const embeddings = rows.map((r) => r.embedding).filter((v): v is number[] => Array.isArray(v));
+    return embeddings.length === input.length ? embeddings : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadOrComputeScopedChunkEmbeddings(
+  config: AiTutorConfig,
+  chunks: CorpusChunk[],
+  scopeKey: string,
+): Promise<Map<string, number[]> | null> {
+  const model = config.embeddingModel.trim();
+  if (!model || chunks.length === 0) return null;
+
+  const cacheKey = `${EMBEDDING_CACHE_PREFIX}.${model}.${scopeKey}`;
+  let cached: Record<string, number[]> = {};
+  try {
+    const raw = window.localStorage.getItem(cacheKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, number[]>;
+      if (parsed && typeof parsed === 'object') cached = parsed;
+    }
+  } catch {
+    cached = {};
+  }
+
+  const missing = chunks.filter((c) => !Array.isArray(cached[c.id]));
+  if (missing.length > 0) {
+    const batch = missing.slice(0, 64);
+    const vecs = await fetchLocalEmbeddings(
+      config,
+      batch.map((c) => c.text.slice(0, 420)),
+    );
+    if (!vecs) return null;
+    batch.forEach((c, idx) => {
+      cached[c.id] = vecs[idx];
+    });
+    try {
+      window.localStorage.setItem(cacheKey, JSON.stringify(cached));
+    } catch {
+      // Ignore storage quota overflow; in-memory map still works for this turn.
+    }
+  }
+
+  const map = new Map<string, number[]>();
+  for (const c of chunks) {
+    const vec = cached[c.id];
+    if (Array.isArray(vec)) map.set(c.id, vec);
+  }
+  return map.size > 0 ? map : null;
+}
+
+async function callLocalChatCompletion(
+  config: AiTutorConfig,
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
+  temperature = config.temperature,
 ): Promise<{ ok: boolean; content?: string; error?: string }> {
-  const contextText = ragCards
-    .map(
-      (c, i) =>
-        `[参考卡片${i + 1}] ${c.title}\n结论：${c.statement}\n适用条件：${c.conditions.join('；')}\n易错点：${c.pitfall}`,
-    )
-    .join('\n\n');
-
-  const systemPrompt = [
-    '你是 MathDesk 的高等数学/数学分析苏格拉底式 AI 助教。',
-    '请严格遵守以下教学原则：',
-    '1. 回答中所有数学符号与公式使用 KaTeX 语法（行内 $...$，独立公式 $$...$$）。',
-    '2. 任何定理/法则（如洛必达、中值定理、Green公式、逐项求导等）必须先核对并明示适用前提条件。',
-    '3. 先用直观语言点出几何/物理图像，再给严谨步骤；必要时给出反例提醒。',
-    '4. 请结合以下本地教材知识卡作为事实依据（不要编造不存在的条件）：',
-    contextText,
-  ].join('\n');
-
-  const recent = history.slice(-6).map((m) => ({
-    role: m.role,
-    content: m.content,
-  }));
-
-  const messages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
-    { role: 'system', content: systemPrompt },
-    ...recent,
-    { role: 'user', content: userPrompt },
-  ];
-
   if (window.mathDeskDesktop?.chatLocalAi) {
     return window.mathDeskDesktop.chatLocalAi({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
       model: config.model,
-      temperature: config.temperature,
+      temperature,
       messages,
     });
   }
@@ -324,7 +318,7 @@ export async function sendLocalLlmChat(
       body: JSON.stringify({
         model: config.model,
         messages,
-        temperature: config.temperature,
+        temperature,
       }),
     });
     if (!res.ok) {
@@ -341,4 +335,196 @@ export async function sendLocalLlmChat(
       error: `无法连接本地模型（浏览器模式下 Ollama 需配置 OLLAMA_ORIGINS="*"，或使用桌面端运行）：${err instanceof Error ? err.message : String(err)}`,
     };
   }
+}
+
+export async function sendLocalLlmChat(
+  config: AiTutorConfig,
+  history: AiChatMessage[],
+  userPrompt: string,
+  ragChunks: RagEvidenceChunk[],
+): Promise<{ ok: boolean; content?: string; error?: string }> {
+  const contextText = ragChunks
+    .map((c) => `[${c.label}]（${c.kind}）${c.title}\n依据：${c.snippet}`)
+    .join('\n\n');
+
+  const systemPrompt = [
+    '你是 MathDesk 的高等数学/数学分析苏格拉底式 AI 助教（RAG 2.0 证据约束模式）。',
+    '请严格遵守以下教学原则：',
+    '1. 回答中所有数学符号与公式使用 KaTeX 语法（行内 $...$，独立公式 $$...$$）。',
+    '2. 任何定理/法则（如洛必达、中值定理、Green公式、逐项求导等）必须先核对并明示适用前提条件。',
+    '3. 先用直观语言点出几何/物理图像，再给严谨步骤；必要时给出反例提醒。',
+    '4. 必须基于下方编号证据块 [E1]..[E5] 作答并在对应结论后标注如 [E1]、[E2]；若存在个人错题证据块，请先提醒用户避坑：',
+    contextText,
+  ].join('\n');
+
+  const recent = history.slice(-6).map((m) => ({
+    role: m.role,
+    content: m.content,
+  }));
+
+  return callLocalChatCompletion(config, [
+    { role: 'system', content: systemPrompt },
+    ...recent,
+    { role: 'user', content: userPrompt },
+  ]);
+}
+
+async function runSelfRagCritic(
+  config: AiTutorConfig,
+  userPrompt: string,
+  draftAnswer: string,
+  ragChunks: RagEvidenceChunk[],
+): Promise<string | undefined> {
+  const evidenceText = ragChunks.map((c) => `[${c.label}] ${c.title}: ${c.snippet}`).join('\n');
+  const res = await callLocalChatCompletion(
+    config,
+    [
+      {
+        role: 'system',
+        content: '你是严谨的数学分析审稿助教。请对照给定证据块核查草稿回答是否遗漏了关键前提条件或存在越界推论，只用 1–2 句中文给出客观核查结论。',
+      },
+      {
+        role: 'user',
+        content: `问题：${userPrompt}\n\n证据块：\n${evidenceText}\n\n待核查回答：\n${draftAnswer}`,
+      },
+    ],
+    0.1,
+  );
+  return res.ok && res.content ? res.content.trim() : undefined;
+}
+
+export interface Rag2PipelineResult {
+  content: string;
+  chapterId: string;
+  mode: 'offline' | 'local-llm';
+  modelLabel: string;
+  references: { cardId: string; title: string; chapterId: string }[];
+  ragTrace: RagTrace;
+  errorBanner?: string;
+}
+
+export async function runRag2Pipeline(params: {
+  prompt: string;
+  chapterHint?: string;
+  allowedChapterIds?: string[];
+  history: AiChatMessage[];
+  config: AiTutorConfig;
+  userMistakes?: NotebookEntry[];
+}): Promise<Rag2PipelineResult> {
+  const { prompt, chapterHint, allowedChapterIds, history, config, userMistakes = [] } = params;
+  const analyzed = analyzeAndRewriteQuery(prompt, history);
+  const corpusChunks = buildChapterCorpusChunks(allowedChapterIds, userMistakes);
+
+  let queryEmbedding: number[] | undefined;
+  let chunkEmbeddings: Map<string, number[]> | undefined;
+
+  if (config.mode === 'local-llm' && config.embeddingModel.trim()) {
+    const scopeKey = (allowedChapterIds && allowedChapterIds.length > 0 ? allowedChapterIds.join('_') : 'all');
+    const [qVecs, cMap] = await Promise.all([
+      fetchLocalEmbeddings(config, [analyzed.rewrittenQuery]),
+      loadOrComputeScopedChunkEmbeddings(config, corpusChunks, scopeKey),
+    ]);
+    if (qVecs && qVecs[0] && cMap) {
+      queryEmbedding = qVecs[0];
+      chunkEmbeddings = cMap;
+    }
+  }
+
+  const ranked = rankEvidenceChunks({
+    rewrittenQuery: analyzed.rewrittenQuery,
+    intent: analyzed.intent,
+    chunks: corpusChunks,
+    chapterHint,
+    queryEmbedding,
+    chunkEmbeddings,
+    topK: 5,
+  });
+
+  const abstention = detectOutOfScopeAbstention({
+    rewrittenQuery: analyzed.rewrittenQuery,
+    allowedChapterIds,
+    inScopeBestBm25: ranked.inScopeBestBm25,
+  });
+
+  if (abstention.abstained || config.mode === 'offline') {
+    const offline = synthesizeOfflineRag2Reply({
+      originalQuery: analyzed.originalQuery,
+      rewrittenQuery: analyzed.rewrittenQuery,
+      intent: analyzed.intent,
+      intentLabel: analyzed.intentLabel,
+      retrievalMode: ranked.retrievalMode,
+      chunks: abstention.abstained ? [] : ranked.chunks,
+      abstained: abstention.abstained,
+      suggestedChapterId: abstention.suggestedChapterId,
+      suggestedUniversity: abstention.suggestedUniversity,
+      allowedChapterIds,
+      mistakeAlertCount: abstention.abstained ? 0 : ranked.mistakeAlertCount,
+    });
+    return {
+      ...offline,
+      mode: 'offline',
+      modelLabel: abstention.abstained
+        ? 'RAG 2.0 低置信度护栏'
+        : `MathDesk RAG 2.0 离线引擎（${ranked.retrievalMode === 'hybrid-rrf' ? '混合' : 'BM25'}）`,
+    };
+  }
+
+  const llmRes = await sendLocalLlmChat(config, history, prompt, ranked.chunks);
+  if (llmRes.ok && llmRes.content) {
+    const verification = verifyAnswerGroundedness({
+      answerText: llmRes.content,
+      chunks: ranked.chunks,
+      abstained: false,
+    });
+    if (config.enableDeepVerify) {
+      const critic = await runSelfRagCritic(config, prompt, llmRes.content, ranked.chunks);
+      if (critic) verification.criticSummary = critic;
+    }
+
+    const refMap = new Map<string, { cardId: string; title: string; chapterId: string }>();
+    for (const c of ranked.chunks) {
+      if (c.cardId && !refMap.has(c.cardId)) {
+        const card = cardById.get(c.cardId);
+        if (card) refMap.set(c.cardId, { cardId: card.id, title: card.title, chapterId: card.chapterId });
+      }
+    }
+
+    const primaryChapterId = ranked.chunks[0]?.chapterId ?? chapterHint ?? allowedChapterIds?.[0] ?? 'limits';
+    return {
+      content: llmRes.content,
+      chapterId: primaryChapterId,
+      mode: 'local-llm',
+      modelLabel: `${config.model || 'Local LLM'} · RAG 2.0`,
+      references: Array.from(refMap.values()).slice(0, 3),
+      ragTrace: {
+        originalQuery: analyzed.originalQuery,
+        rewrittenQuery: analyzed.rewrittenQuery,
+        intent: analyzed.intent,
+        intentLabel: analyzed.intentLabel,
+        retrievalMode: ranked.retrievalMode,
+        abstained: false,
+        mistakeAlertCount: ranked.mistakeAlertCount,
+        chunks: ranked.chunks,
+        verification,
+      },
+    };
+  }
+
+  const fallback = synthesizeOfflineRag2Reply({
+    originalQuery: analyzed.originalQuery,
+    rewrittenQuery: analyzed.rewrittenQuery,
+    intent: analyzed.intent,
+    intentLabel: analyzed.intentLabel,
+    retrievalMode: ranked.retrievalMode,
+    chunks: ranked.chunks,
+    abstained: false,
+    allowedChapterIds,
+    mistakeAlertCount: ranked.mistakeAlertCount,
+  });
+  return {
+    ...fallback,
+    mode: 'offline',
+    modelLabel: '离线回退（RAG 2.0 BM25）',
+    errorBanner: llmRes.error || '本地大模型调用失败，已自动回退为 RAG 2.0 离线引擎回答。',
+  };
 }

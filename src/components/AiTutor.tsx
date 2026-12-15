@@ -3,11 +3,14 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bot,
+  Check,
   CheckCircle2,
   Cpu,
   RefreshCw,
   Send,
   Settings2,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   WifiOff,
@@ -15,15 +18,15 @@ import {
 import type { AiChatMessage, AiTutorConfig, NoteRequest, TutorRequest } from '../types';
 import { chapterById } from '../data/chapters';
 import {
-  generateOfflineTutorReply,
   loadAiChatHistory,
   loadAiTutorConfig,
   pingLocalLlm,
-  retrieveMathContext,
+  runRag2Pipeline,
   saveAiChatHistory,
   saveAiTutorConfig,
-  sendLocalLlmChat,
 } from '../lib/aiTutor';
+import { CHUNK_KIND_LABELS } from '../lib/ragEngine';
+import { loadEntries } from '../lib/storage';
 import { Notice } from './Controls';
 import { RichText } from './RichText';
 
@@ -156,58 +159,33 @@ export function AiTutor({
     setMessages(nextHistory);
     setInput('');
 
-    const rag = retrieveMathContext(prompt, chapterHint, allowedChapterIds);
+    const userMistakes = loadEntries();
+    if (config.mode === 'local-llm') setBusy(true);
+    const result = await runRag2Pipeline({
+      prompt,
+      chapterHint,
+      allowedChapterIds,
+      history: nextHistory,
+      config,
+      userMistakes,
+    });
+    if (config.mode === 'local-llm') setBusy(false);
 
-    if (config.mode === 'offline') {
-      const offline = generateOfflineTutorReply(prompt, chapterHint, allowedChapterIds);
-      const reply: AiChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        content: offline.content,
-        createdAt: new Date().toISOString(),
-        mode: 'offline',
-        modelLabel: 'MathDesk 纯离线知识引擎',
-        chapterId: offline.chapterId,
-        references: offline.references,
-        sourcePrompt: prompt,
-      };
-      setMessages((prev) => [...prev, reply]);
-      return;
-    }
+    if (result.errorBanner) setErrorBanner(result.errorBanner);
 
-    setBusy(true);
-    const res = await sendLocalLlmChat(config, nextHistory, prompt, rag.cards);
-    setBusy(false);
-
-    if (res.ok && res.content) {
-      const reply: AiChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        content: res.content,
-        createdAt: new Date().toISOString(),
-        mode: 'local-llm',
-        modelLabel: config.model || 'Local LLM',
-        chapterId: rag.chapterId,
-        references: rag.cards.map((c) => ({ cardId: c.id, title: c.title, chapterId: c.chapterId })),
-        sourcePrompt: prompt,
-      };
-      setMessages((prev) => [...prev, reply]);
-    } else {
-      setErrorBanner(res.error || '本地大模型调用失败，已自动回退为纯离线知识引擎回答。');
-      const fallback = generateOfflineTutorReply(prompt, chapterHint, allowedChapterIds);
-      const reply: AiChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        content: fallback.content,
-        createdAt: new Date().toISOString(),
-        mode: 'offline',
-        modelLabel: '离线回退（本地检索）',
-        chapterId: fallback.chapterId,
-        references: fallback.references,
-        sourcePrompt: prompt,
-      };
-      setMessages((prev) => [...prev, reply]);
-    }
+    const reply: AiChatMessage = {
+      id: `a-${Date.now()}`,
+      role: 'assistant',
+      content: result.content,
+      createdAt: new Date().toISOString(),
+      mode: result.mode,
+      modelLabel: result.modelLabel,
+      chapterId: result.chapterId,
+      references: result.references,
+      sourcePrompt: prompt,
+      ragTrace: result.ragTrace,
+    };
+    setMessages((prev) => [...prev, reply]);
   };
 
   useEffect(() => {
@@ -236,7 +214,12 @@ export function AiTutor({
           : '连接成功（服务已响应 /models）',
       });
       if (res.models.length > 0 && !res.models.includes(config.model)) {
-        setConfig((c) => ({ ...c, model: res.models[0] }));
+        const chatCandidate = res.models.find((m) => !/embed|bge|m3e/i.test(m)) ?? res.models[0];
+        setConfig((c) => ({ ...c, model: chatCandidate }));
+      }
+      if (!config.embeddingModel.trim()) {
+        const embedCandidate = res.models.find((m) => /embed|bge|m3e/i.test(m));
+        if (embedCandidate) setConfig((c) => ({ ...c, embeddingModel: embedCandidate }));
       }
     } else {
       setPingStatus({ ok: false, msg: res.error || '连接失败' });
@@ -249,18 +232,23 @@ export function AiTutor({
       ? (allowedChapterIds?.[0] ?? 'limits')
       : rawChId;
     const chTitle = chapterById.get(chId)?.title ?? '高等数学';
+    const uncovered = msg.ragTrace?.verification.checks
+      .filter((c) => !c.covered)
+      .map((c) => c.condition) ?? [];
     onAddNote({
       kind: 'ai',
       title: `AI 核查：${(msg.sourcePrompt ?? '高数概念提问').slice(0, 32)}`,
       chapterId: chId,
       question: msg.sourcePrompt ?? '',
       error: '',
-      discovery: '',
+      discovery: uncovered.length > 0
+        ? `RAG 2.0 条件核验提示以下前提未充分覆盖：${uncovered.join('；')}`
+        : '',
       correction: '',
       reference: `同济《高等数学》· ${chTitle}`,
       prompt: msg.sourcePrompt ?? '',
       rawResponse: msg.content,
-      model: msg.modelLabel ?? (config.mode === 'local-llm' ? config.model : 'MathDesk 离线引擎'),
+      model: msg.modelLabel ?? (config.mode === 'local-llm' ? config.model : 'MathDesk RAG 2.0 离线引擎'),
       conversationDate: new Date().toISOString().slice(0, 10),
     });
   };
@@ -269,19 +257,19 @@ export function AiTutor({
     <div className="tutor-view view-enter">
       <header className="page-intro tutor-intro">
         <div>
-          <p className="section-kicker"><Bot size={16} />混合本地优先 AI 助教</p>
+          <p className="section-kicker"><Bot size={16} />混合本地优先 RAG 2.0 AI 助教</p>
           <h1>AI 负责启发思路，<br />你来核查条件与对错。</h1>
           <p>
             {scopeLabel
-              ? `当前已锁定「${scopeLabel}」，采用纯离线知识引擎在本章节教材卡片与题库内检索作答；`
-              : '默认采用纯离线知识引擎（96 张教材卡片 + 96 道题库检索，断网双击可用）；'}
-            也可一键接入本机 <strong>Ollama / LM Studio</strong> 进行苏格拉底式对话，并将 AI 的错误一键记录到「纠错本 · 附录二」。
+              ? `当前已锁定「${scopeLabel}」，采用 RAG 2.0 细粒度检索（BM25 + 意图重排 + 个人错题预警 + 定理条件自检）；`
+              : '默认采用纯离线 RAG 2.0 引擎（细粒度证据块 BM25 + 意图重排 + 定理条件自检，断网双击可用）；'}
+            也可接入本机 <strong>Ollama / LM Studio</strong> 开启向量混合检索与苏格拉底式对话，并支持一键记入「纠错本 · 附录二」。
           </p>
         </div>
         <div className="tutor-head-actions">
           <span className={`tutor-mode-pill ${config.mode === 'local-llm' ? 'is-llm' : ''}`}>
             {config.mode === 'local-llm' ? <Cpu size={14} /> : <WifiOff size={14} />}
-            {config.mode === 'local-llm' ? `本地大模型 · ${config.model}` : '纯离线知识引擎（已就绪）'}
+            {config.mode === 'local-llm' ? `本地大模型 RAG 2.0 · ${config.model}` : '纯离线 RAG 2.0（BM25 + 条件自检）'}
           </span>
           <button
             type="button"
@@ -311,14 +299,14 @@ export function AiTutor({
                 className={config.mode === 'offline' ? 'is-active' : ''}
                 onClick={() => setConfig((c) => ({ ...c, mode: 'offline' }))}
               >
-                <WifiOff size={14} /> 纯离线知识引擎（零依赖）
+                <WifiOff size={14} /> 纯离线 RAG 2.0（零依赖）
               </button>
               <button
                 type="button"
                 className={config.mode === 'local-llm' ? 'is-active' : ''}
                 onClick={() => setConfig((c) => ({ ...c, mode: 'local-llm' }))}
               >
-                <Cpu size={14} /> 本地大模型 RAG（Ollama / LM Studio）
+                <Cpu size={14} /> 本地大模型 RAG 2.0（Ollama / LM Studio）
               </button>
             </div>
             <div className="tutor-preset-urls">
@@ -363,6 +351,21 @@ export function AiTutor({
               </datalist>
             </label>
             <label className="form-field">
+              <span>Embedding 模型（可选，留空用纯 BM25）</span>
+              <input
+                type="text"
+                list="tutor-embed-models-list"
+                value={config.embeddingModel}
+                onChange={(e) => setConfig((c) => ({ ...c, embeddingModel: e.target.value }))}
+                placeholder="如 nomic-embed-text / bge-m3"
+              />
+              <datalist id="tutor-embed-models-list">
+                {availableModels
+                  .filter((m) => /embed|bge|m3e/i.test(m))
+                  .map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </label>
+            <label className="form-field">
               <span>API Key（本地 Ollama 留空即可）</span>
               <input
                 type="password"
@@ -377,6 +380,18 @@ export function AiTutor({
               </button>
             </div>
           </div>
+
+          <label className="tutor-deep-verify-toggle">
+            <input
+              type="checkbox"
+              checked={config.enableDeepVerify}
+              onChange={(e) => setConfig((c) => ({ ...c, enableDeepVerify: e.target.checked }))}
+            />
+            <span>
+              <strong>深度 Self-RAG 二次复核</strong>
+              <small>开启后在本地大模型生成回答后追加一轮 Critic 条件审查（会略增响应耗时，默认采用毫秒级确定性自检）</small>
+            </span>
+          </label>
 
           {pingStatus && (
             <Notice tone={pingStatus.ok ? 'info' : 'warning'}>
@@ -418,6 +433,92 @@ export function AiTutor({
                 <div className="tutor-msg-body">
                   <RichText text={msg.content} />
                 </div>
+                {msg.role === 'assistant' && msg.ragTrace && (
+                  <details className="rag-trace-panel">
+                    <summary className="rag-trace-summary">
+                      <span className="rag-badge">
+                        {msg.ragTrace.retrievalMode === 'hybrid-rrf' ? 'RAG 2.0 · BM25 + 向量 RRF' : 'RAG 2.0 · BM25 混合检索'}
+                      </span>
+                      <span className="rag-badge is-intent">意图：{msg.ragTrace.intentLabel}</span>
+                      {msg.ragTrace.mistakeAlertCount > 0 && (
+                        <span className="rag-badge is-mistake">命中个人错题 ({msg.ragTrace.mistakeAlertCount})</span>
+                      )}
+                      <span className={`rag-status-badge is-${msg.ragTrace.verification.status}`}>
+                        {msg.ragTrace.verification.status === 'abstained' ? (
+                          <>
+                            <ShieldAlert size={13} />
+                            <span>跨章/低置信度拒答</span>
+                          </>
+                        ) : msg.ragTrace.verification.status === 'verified' ? (
+                          <>
+                            <ShieldCheck size={13} />
+                            <span>
+                              条件核验通过
+                              {msg.ragTrace.verification.totalConditions > 0
+                                ? ` (${msg.ragTrace.verification.coveredCount}/${msg.ragTrace.verification.totalConditions})`
+                                : ''}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle size={13} />
+                            <span>
+                              建议补核条件 ({msg.ragTrace.verification.coveredCount}/{msg.ragTrace.verification.totalConditions})
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </summary>
+
+                    <div className="rag-trace-body">
+                      {msg.ragTrace.rewrittenQuery !== msg.ragTrace.originalQuery && (
+                        <p className="rag-rewrite-note">
+                          <strong>指代补全改写：</strong>{msg.ragTrace.rewrittenQuery}
+                        </p>
+                      )}
+
+                      {msg.ragTrace.chunks.length > 0 && (
+                        <div className="rag-chunk-list">
+                          <strong>召回证据块（Evidence Chunks）</strong>
+                          {msg.ragTrace.chunks.map((chunk) => (
+                            <div key={chunk.id} className="rag-chunk-item">
+                              <div className="rag-chunk-head">
+                                <span className="rag-chunk-label">[{chunk.label}]</span>
+                                <span className={`rag-chunk-kind kind-${chunk.kind}`}>{CHUNK_KIND_LABELS[chunk.kind]}</span>
+                                <strong className="rag-chunk-title">{chunk.title}</strong>
+                                <span className="rag-chunk-score">
+                                  BM25 {chunk.bm25Score}
+                                  {chunk.denseScore !== undefined ? ` · Cos ${chunk.denseScore}` : ''}
+                                </span>
+                              </div>
+                              <p>{chunk.snippet}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {msg.ragTrace.verification.checks.length > 0 && (
+                        <div className="rag-audit-list">
+                          <strong>定理前提条件自检（Groundedness Audit）</strong>
+                          <ul>
+                            {msg.ragTrace.verification.checks.map((chk) => (
+                              <li key={chk.condition} className={chk.covered ? 'is-covered' : 'is-missing'}>
+                                {chk.covered ? <Check size={13} /> : <AlertTriangle size={13} />}
+                                <span>{chk.condition}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {msg.ragTrace.verification.criticSummary && (
+                        <p className="rag-critic-note">
+                          <strong>Self-RAG 复核结论：</strong>{msg.ragTrace.verification.criticSummary}
+                        </p>
+                      )}
+                    </div>
+                  </details>
+                )}
                 {msg.role === 'assistant' && (
                   <footer className="tutor-msg-foot">
                     <div className="tutor-refs">

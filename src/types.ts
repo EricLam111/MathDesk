@@ -96,8 +96,64 @@ export interface AiTutorConfig {
   mode: 'offline' | 'local-llm';
   baseUrl: string;
   model: string;
+  embeddingModel: string;
   apiKey: string;
   temperature: number;
+  enableDeepVerify: boolean;
+}
+
+export type RagChunkKind =
+  | 'formula'
+  | 'condition'
+  | 'pitfall'
+  | 'mechanism'
+  | 'example'
+  | 'overseas'
+  | 'pedagogy'
+  | 'question'
+  | 'mistake';
+
+export type RagQueryIntent = 'condition' | 'pitfall' | 'example' | 'intuition' | 'general';
+
+export interface RagEvidenceChunk {
+  id: string;
+  label: string;
+  kind: RagChunkKind;
+  chapterId: string;
+  sourceId: string;
+  cardId?: string;
+  title: string;
+  snippet: string;
+  bm25Score: number;
+  denseScore?: number;
+  rrfScore: number;
+}
+
+export interface RagConditionCheck {
+  condition: string;
+  covered: boolean;
+}
+
+export interface RagVerificationResult {
+  status: 'verified' | 'caution' | 'abstained';
+  coveredCount: number;
+  totalConditions: number;
+  checks: RagConditionCheck[];
+  criticSummary?: string;
+  suggestedChapterId?: string;
+  suggestedUniversity?: string;
+}
+
+export interface RagTrace {
+  originalQuery: string;
+  rewrittenQuery: string;
+  intent: RagQueryIntent;
+  intentLabel: string;
+  retrievalMode: 'bm25' | 'hybrid-rrf';
+  abstained: boolean;
+  mistakeAlertCount: number;
+  chunks: RagEvidenceChunk[];
+  verification: RagVerificationResult;
 }
 
 export interface AiChatMessage {
@@ -110,6 +166,7 @@ export interface AiChatMessage {
   chapterId?: string;
   references?: { cardId: string; title: string; chapterId: string }[];
   sourcePrompt?: string;
+  ragTrace?: RagTrace;
 }
 
 export interface Chapter {
@@ -221,6 +278,12 @@ export interface MathDeskDesktopApi {
     temperature?: number;
     messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
   }) => Promise<{ ok: boolean; content?: string; error?: string }>;
+  embedLocalAi?: (payload: {
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    input: string[];
+  }) => Promise<{ ok: boolean; embeddings?: number[][]; error?: string }>;
   setDrawerExpanded: (expanded: boolean) => Promise<boolean>;
   openMainWindow: (view?: ViewId) => Promise<boolean>;
   toggleDrawer: () => Promise<boolean>;

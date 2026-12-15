@@ -311,6 +311,48 @@ async function chatLocalAi(payload) {
   }
 }
 
+async function embedLocalAi(payload) {
+  const baseUrl = normalizeHttpBaseUrl(payload?.baseUrl);
+  if (!baseUrl) {
+    return { ok: false, error: 'Base URL 必须以 http:// 或 https:// 开头' };
+  }
+  const model = typeof payload?.model === 'string' ? payload.model.trim() : '';
+  const input = Array.isArray(payload?.input) ? payload.input : [];
+  if (!model || input.length === 0) {
+    return { ok: false, error: '缺少 embedding 模型名称或输入文本' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (payload?.apiKey) headers.Authorization = `Bearer ${payload.apiKey}`;
+    const res = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({ model, input }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return { ok: false, error: `HTTP ${res.status}: ${text || res.statusText}` };
+    }
+    const data = await res.json();
+    const rows = Array.isArray(data?.data) ? [...data.data] : [];
+    rows.sort((a, b) => (a?.index ?? 0) - (b?.index ?? 0));
+    const embeddings = rows
+      .map((item) => item?.embedding)
+      .filter((vec) => Array.isArray(vec));
+    if (embeddings.length !== input.length) {
+      return { ok: false, error: 'Embedding 返回向量数量不匹配' };
+    }
+    return { ok: true, embeddings };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -329,6 +371,7 @@ if (!gotLock) {
 
     ipcMain.handle('ai:ping', (_event, config) => pingLocalAi(config));
     ipcMain.handle('ai:chat', (_event, payload) => chatLocalAi(payload));
+    ipcMain.handle('ai:embed', (_event, payload) => embedLocalAi(payload));
 
     ipcMain.handle('drawer:setExpanded', (_event, expanded) => {
       drawerExpanded = Boolean(expanded);

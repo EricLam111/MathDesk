@@ -61,8 +61,20 @@ The per-**Chapter** Higher Mathematics practice collection supporting multiple-c
 _Avoid_: Quiz bank, test bank
 
 **AI Tutor**:
-The hybrid local-first study assistant combining offline retrieval over **Knowledge Cards** and the **Question Bank** with an optional local LLM connection, designed around Socratic guidance and one-click handoff to an **AI Error Audit**.
+The hybrid local-first study assistant combining a **Hybrid Retriever** over **Evidence Chunks** with an optional local LLM connection, designed around Socratic guidance, a per-reply **Groundedness Audit**, and one-click handoff to an **AI Error Audit**.
 _Avoid_: Chatbot, external AI bank
+
+**Evidence Chunk**:
+A fine-grained, typed unit of mathematical knowledge drawn from a **Chapter**—such as a formula, theorem precondition, counterexample pitfall, worked example, **Overseas Intuition**, **University Pedagogy**, **Question Bank** item, or personal **Mistake Notebook** entry—used to ground **AI Tutor** answers.
+_Avoid_: Snippet, passage, doc
+
+**Hybrid Retriever**:
+The **Chapter**-scoped retrieval pipeline inside the **AI Tutor** that ranks **Evidence Chunks** by combining lexical relevance with optional local semantic similarity, enforcing a low-confidence abstention boundary when a question belongs to another **University Node**.
+_Avoid_: Search bar, keyword filter, vector DB
+
+**Groundedness Audit**:
+The per-reply verification trace in the **AI Tutor** that pairs inline evidence citations with a theorem-precondition coverage check, surfacing any omitted constraints or cross-chapter mismatches alongside an **AI Error Audit**.
+_Avoid_: Debug log, score dump
 
 **Mistake Notebook**:
 The local Higher Mathematics reflection journal recording personal mistakes and **AI Error Audits** with KaTeX rendering, cross-linked to source questions and exportable for course submission.
@@ -73,5 +85,5 @@ A structured **Mistake Notebook** entry capturing an **AI Tutor** mistake—its 
 _Avoid_: Chat history, bug report
 
 **Daily Quest**:
-The date-seeded Higher Mathematics daily practice workflow reached from the North Pole on the **Earth Hub**, the workbench sidebar, or the desktop floating drawer, tracking completion streaks independently of free study.
+The date-seeded Higher Mathematics daily practice workflow reached from the North Pole on the **Earth Hub** or the desktop floating drawer, tracking completion streaks independently of free study.
 _Avoid_: Random quiz, homework, multi-subject quest
